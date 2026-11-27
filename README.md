@@ -8,14 +8,14 @@ This project is in active development.
 
 ## Project Structure
 
-tmm-rust/
-├── Cargo.toml              # Workspace configuration
-├── crates/
-│   ├── app/               # UI layer (egui)
-│   ├── core/              # Core domain models and logic
-│   ├── parsers/           # File data parsers
-│   ├── scraper/           # Metadata scrapers
-│   ├── storage/           # Data persistence layer
+    tmm-rust/
+    ├── Cargo.toml              # Workspace configuration
+    ├── crates/
+    │   ├── app/               # UI layer (egui)
+    │   ├── core/              # Core domain models and logic
+    │   ├── parsers/           # File data parsers
+    │   ├── scraper/           # Metadata scrapers
+    │   ├── storage/           # Data persistence layer
 
 ## Building
 
