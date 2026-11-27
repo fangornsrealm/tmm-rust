@@ -1,0 +1,10 @@
+{
+  "movie_dir": "/pr0n2/full_movies",
+  "tv_dir": "/serien",
+  "folder_pattern": "${title}${ - ,year,}",
+  "file_pattern": "${title}${ - ,year,}",
+  "space_substitution": false,
+  "cache_size": "small",
+  "tmdb_api_key": "",
+  "nfo_mode": "kodi"
+}

@@ -1,0 +1,245 @@
+//! Movie entity module
+
+pub mod actor_image_fetcher_task;
+pub mod artwork;
+pub mod list;
+pub mod module_manager;
+pub mod settings;
+pub mod tasks;
+
+use std::path::{Path, PathBuf};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// External provider identifiers for a movie (IMDb, TMDB, TVDB).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaIds {
+    pub imdb_id: Option<String>,
+    pub tmdb_id: Option<i64>,
+    pub tvdb_id: Option<i64>,
+}
+
+impl MediaIds {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// A person associated with a movie (actor, director, writer, ...).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Person {
+    pub name: String,
+    /// Role / character name for actors
+    pub role: Option<String>,
+}
+
+impl Person {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), role: None }
+    }
+
+    pub fn with_role(name: impl Into<String>, role: impl Into<String>) -> Self {
+        Self { name: name.into(), role: Some(role.into()) }
+    }
+}
+
+/// A rating from a specific source (e.g. IMDb, TMDB).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Rating {
+    /// Source name, e.g. "IMDb", "TMDB"
+    pub source: String,
+    /// Value, scaled to 0..=10
+    pub value: f32,
+    /// Number of votes (if known)
+    pub votes: Option<u32>,
+    /// Whether this is the user's own rating
+    pub user: bool,
+}
+
+impl Rating {
+    pub fn new(source: impl Into<String>, value: f32) -> Self {
+        Self { source: source.into(), value, votes: None, user: false }
+    }
+}
+
+/// A movie trailer (usually a YouTube URL from TMDB).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Trailer {
+    pub url: String,
+    /// Quality label, e.g. "1080p", "720p"
+    pub quality: Option<String>,
+}
+
+/// A movie in the library.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Movie {
+    pub id: Uuid,
+    pub title: String,
+    pub sort_title: String,
+    pub original_title: Option<String>,
+    pub release_date: Option<DateTime<Utc>>,
+    pub year: Option<i32>,
+    pub runtime: Option<u32>,
+    /// Plot outline (short)
+    pub outline: Option<String>,
+    pub plot: Option<String>,
+    pub tagline: Option<String>,
+    /// Rating status: e.g. "Certified Fresh"
+    pub critic_rating: Option<String>,
+    pub genres: Vec<String>,
+    pub countries: Vec<String>,
+    pub tags: Vec<String>,
+    pub actors: Vec<Person>,
+    pub directors: Vec<Person>,
+    pub writers: Vec<Person>,
+    pub studio: Option<String>,
+    /// Content rating (e.g. "PG-13")
+    pub mpaa: Option<String>,
+    /// Edition / version string, e.g. "Extended Edition"
+    pub edition: Option<String>,
+    /// Language of the movie
+    pub language: Option<String>,
+    /// Movie set / collection name, if assigned
+    pub set: Option<String>,
+    pub ratings: Vec<Rating>,
+    pub trailers: Vec<Trailer>,
+    /// IDs of media files (video, subtitles, artwork) belonging to this movie
+    pub media_files: Vec<Uuid>,
+    pub watched: bool,
+    pub play_count: u32,
+    pub last_played: Option<DateTime<Utc>>,
+    pub date_added: DateTime<Utc>,
+    pub last_modified: DateTime<Utc>,
+    /// Path to the main video file
+    pub file_path: Option<PathBuf>,
+    /// Poster path
+    pub poster_path: Option<PathBuf>,
+    /// Fanart path
+    pub fanart_path: Option<PathBuf>,
+    /// NFO path
+    pub nfo_path: Option<PathBuf>,
+    /// External provider IDs
+    pub ids: MediaIds,
+}
+
+impl Default for Movie {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Movie {
+    pub fn new() -> Self {
+        Movie {
+            id: Uuid::new_v4(),
+            title: String::new(),
+            sort_title: String::new(),
+            original_title: None,
+            release_date: None,
+            year: None,
+            runtime: None,
+            outline: None,
+            plot: None,
+            tagline: None,
+            critic_rating: None,
+            genres: Vec::new(),
+            countries: Vec::new(),
+            tags: Vec::new(),
+            actors: Vec::new(),
+            directors: Vec::new(),
+            writers: Vec::new(),
+            studio: None,
+            mpaa: None,
+            edition: None,
+            language: None,
+            set: None,
+            ratings: Vec::new(),
+            trailers: Vec::new(),
+            media_files: Vec::new(),
+            watched: false,
+            play_count: 0,
+            last_played: None,
+            date_added: Utc::now(),
+            last_modified: Utc::now(),
+            file_path: None,
+            poster_path: None,
+            fanart_path: None,
+            nfo_path: None,
+            ids: MediaIds::default(),
+        }
+    }
+
+    /// Get the movie's actors as a HashSet for image fetching
+    pub fn get_actors_set(&self) -> std::collections::HashSet<Person> {
+        self.actors.iter().cloned().collect()
+    }
+
+    /// The directory containing the movie (parent of the video file).
+    pub fn get_folder(&self) -> Option<PathBuf> {
+        self.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf))
+    }
+
+    /// File name of the main video file.
+    pub fn get_filename(&self) -> Option<String> {
+        self.file_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
+    }
+
+    /// Base name of the video file (without extension).
+    pub fn get_basename(&self) -> Option<String> {
+        self.file_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned())
+    }
+
+    /// The best known rating (first non-user rating, else user rating, else first).
+    pub fn get_best_rating(&self) -> Option<&Rating> {
+        self.ratings.iter().find(|r| !r.user)
+            .or_else(|| self.ratings.first())
+    }
+
+    /// True if the movie has been scraped (has at least a TMDB id and a plot).
+    pub fn is_scraped(&self) -> bool {
+        self.ids.tmdb_id.is_some() || (self.plot.is_some() && !self.genres.is_empty())
+    }
+
+    /// Mark as modified now.
+    pub fn touch(&mut self) {
+        self.last_modified = Utc::now();
+    }
+
+    /// Create a movie entity from a folder (used during data source scanning).
+    pub fn from_folder(folder: &Path) -> Self {
+        let mut movie = Self::new();
+        if let Some(file_name) = folder.file_name() {
+            movie.title = file_name.to_string_lossy().into_owned();
+        }
+        movie
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_movie_default() {
+        let movie = Movie::default();
+        assert_eq!(movie.title, "");
+        assert_eq!(movie.play_count, 0);
+        assert!(!movie.watched);
+    }
+
+    #[test]
+    fn test_person_helpers() {
+        let p = Person::with_role("Tom Hanks", "Forrest");
+        assert_eq!(p.name, "Tom Hanks");
+        assert_eq!(p.role.as_deref(), Some("Forrest"));
+    }
+
+    #[test]
+    fn test_best_rating() {
+        let mut m = Movie::new();
+        m.ratings.push(Rating { source: "User".into(), value: 1.0, votes: None, user: true });
+        m.ratings.push(Rating { source: "IMDb".into(), value: 8.4, votes: Some(1000), user: false });
+        assert_eq!(m.get_best_rating().unwrap().source, "IMDb");
+    }
+}

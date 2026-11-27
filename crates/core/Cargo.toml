@@ -1,0 +1,22 @@
+[package]
+name = "tmm-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.0", features = ["v4", "serde"] }
+thiserror = "1.0"
+tokio = { version = "1.0", features = ["full"] }
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+anyhow = "1.0"
+async-trait = "0.1"
+regex = "1.0"
+quick-xml = { version = "0.26", features = ["serialize"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+md-5 = "0.10"
+
+[dev-dependencies]
+tempfile = "3.0"
