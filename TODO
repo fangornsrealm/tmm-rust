@@ -1,0 +1,14 @@
+
+# Todo
+
+In Options panel the following problems exist:
+
+- The "Allow adult metadata (TMDB)" does not store it's state
+- Optimally both Movie library and TvShow libraries should be a list where the user can add multiple directories that will all be searched with the movies and tvshows parser respectively.
+- The Folder list for movies and TvShows needs to be stored somewhere.
+
+The Main window list of Movies / TvShows / MovieSets does not react to clicks. Neither in selecting an item of the list nor in clicking the triangle to open the sublists of TvShows / MovieSets. The detail view tabs did work as long as a selection is active. But don't when nothing is selected.
+
+The update sources button -> Refresh movies does start a scan for media files. And it finds the media files. But the parser result does not get stored. Connect the parser output to the permanent storage for the internal database. Then display the real contents of the configures libraries in the main window and the details for the first / selected movie in the list on in the details panel.
+
+The Search & Scrape button operations should have entries for "Selected <something>" that allows multiple selections. The same is valid for Rename & Cleanup operations.
