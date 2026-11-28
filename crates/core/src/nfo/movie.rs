@@ -54,6 +54,54 @@ pub fn parse_nfo(content: &str) -> Result<Movie, NfoError> {
     let mut pending = Rating { source: String::new(), value: 0.0, votes: None, user: false };
     let mut in_rating = 0u32;
 
+    // Route a decoded text / CDATA body through the active field handler.
+    macro_rules! text_body {
+        ($text:expr) => {
+            let text = $text;
+            if !text.is_empty() {
+                match t {
+                    T::Title => movie.title = text,
+                    T::OriginalTitle => movie.original_title = Some(text),
+                    T::SortTitle => movie.sort_title = text,
+                    T::Plot => movie.plot = Some(text),
+                    T::Outline => movie.outline = Some(text),
+                    T::Tagline => movie.tagline = Some(text),
+                    T::Year => movie.year = text.parse().ok(),
+                    T::Runtime => movie.runtime = text.parse().ok(),
+                    T::VotesOld => pending.votes = text.parse().ok(),
+                    T::UserRating => if let Ok(v) = text.parse::<f32>() {
+                        movie.ratings.push(Rating { source: "user".into(), value: v, votes: None, user: true });
+                    },
+                    T::CriticRating => if let Ok(v) = text.parse::<f32>() {
+                        movie.ratings.push(Rating { source: "critic".into(), value: v, votes: None, user: false });
+                    },
+                    T::Mpaa => movie.mpaa = Some(text),
+                    T::Language => movie.language = Some(text),
+                    T::Edition => movie.edition = Some(text),
+                    T::SetName => movie.set = Some(text),
+                    T::Genre => movie.genres.push(text),
+                    T::Director => movie.directors.push(Person::new(text)),
+                    T::Writer => movie.writers.push(Person::new(text)),
+                    T::Producer => {} // no dedicated field on Movie
+                    T::Studio => if movie.studio.is_none() { movie.studio = Some(text); },
+                    T::Tag => movie.tags.push(text),
+                    T::ActorName => actor_name = text,
+                    T::ActorRole => actor_role = text,
+                    T::Trailer => movie.trailers.push(Trailer { url: text, quality: None }),
+                    T::RatingValue => pending.value = text.parse().unwrap_or(0.0),
+                    T::RatingVotes => pending.votes = text.parse().ok(),
+                    T::Watched => movie.watched = text.eq_ignore_ascii_case("true") || text == "1",
+                    T::Playcount => movie.play_count = text.parse().unwrap_or(0),
+                    T::Premiered => movie.release_date = parse_nfo_date(&text),
+                    T::ImdbId => movie.ids.imdb_id = Some(text),
+                    T::TmdbId => movie.ids.tmdb_id = text.parse().ok(),
+                    T::TvdbId => movie.ids.tvdb_id = text.parse().ok(),
+                    T::None => {}
+                }
+            }
+        };
+    }
+
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => match e.local_name().into_inner() {
@@ -101,48 +149,10 @@ pub fn parse_nfo(content: &str) -> Result<Movie, NfoError> {
                 _ => {}
             },
             Ok(Event::Text(e)) => {
-                let text = e.unescape()?.to_string();
-                if !text.is_empty() {
-                    match t {
-                        T::Title => movie.title = text,
-                        T::OriginalTitle => movie.original_title = Some(text),
-                        T::SortTitle => movie.sort_title = text,
-                        T::Plot => movie.plot = Some(text),
-                        T::Outline => movie.outline = Some(text),
-                        T::Tagline => movie.tagline = Some(text),
-                        T::Year => movie.year = text.parse().ok(),
-                        T::Runtime => movie.runtime = text.parse().ok(),
-                        T::VotesOld => pending.votes = text.parse().ok(),
-                        T::UserRating => if let Ok(v) = text.parse::<f32>() {
-                            movie.ratings.push(Rating { source: "user".into(), value: v, votes: None, user: true });
-                        },
-                        T::CriticRating => if let Ok(v) = text.parse::<f32>() {
-                            movie.ratings.push(Rating { source: "critic".into(), value: v, votes: None, user: false });
-                        },
-                        T::Mpaa => movie.mpaa = Some(text),
-                        T::Language => movie.language = Some(text),
-                        T::Edition => movie.edition = Some(text),
-                        T::SetName => movie.set = Some(text),
-                        T::Genre => movie.genres.push(text),
-                        T::Director => movie.directors.push(Person::new(text)),
-                        T::Writer => movie.writers.push(Person::new(text)),
-                        T::Producer => {} // no dedicated field on Movie
-                        T::Studio => if movie.studio.is_none() { movie.studio = Some(text); },
-                        T::Tag => movie.tags.push(text),
-                        T::ActorName => actor_name = text,
-                        T::ActorRole => actor_role = text,
-                        T::Trailer => movie.trailers.push(Trailer { url: text, quality: None }),
-                        T::RatingValue => pending.value = text.parse().unwrap_or(0.0),
-                        T::RatingVotes => pending.votes = text.parse().ok(),
-                        T::Watched => movie.watched = text.eq_ignore_ascii_case("true") || text == "1",
-                        T::Playcount => movie.play_count = text.parse().unwrap_or(0),
-                        T::Premiered => movie.release_date = parse_nfo_date(&text),
-                        T::ImdbId => movie.ids.imdb_id = Some(text),
-                        T::TmdbId => movie.ids.tmdb_id = text.parse().ok(),
-                        T::TvdbId => movie.ids.tvdb_id = text.parse().ok(),
-                        T::None => {}
-                    }
-                }
+                text_body!(e.unescape()?.to_string());
+            }
+            Ok(Event::CData(e)) => {
+                text_body!(String::from_utf8_lossy(&e).into_owned());
             }
             Ok(Event::End(e)) => {
                 let n = e.local_name().into_inner();

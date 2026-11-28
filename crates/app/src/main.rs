@@ -4,6 +4,37 @@ mod model;
 
 use std::path::PathBuf;
 
+/// Read the media folders from data/config.json (`movie_dir`, `tv_dir`).
+/// Returns (movie_dirs, tv_dirs); either list may be empty, and `None` if
+/// the config is missing/unreadable.
+fn config_dirs() -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let p = std::path::Path::new("data/config.json");
+    let s = std::fs::read_to_string(p).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    let one = |key: &str| -> Vec<PathBuf> {
+        v.get(key)
+            .and_then(|x| x.as_str())
+            .map(|s| PathBuf::from(s))
+            .into_iter()
+            .collect()
+    };
+    let many = |key: &str| -> Vec<PathBuf> {
+        v.get(key)
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(PathBuf::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let movie_dirs = many("movie_dirs");
+    let tv_dirs = many("tv_dirs");
+    let movie_dirs = if movie_dirs.is_empty() { one("movie_dir") } else { movie_dirs };
+    let tv_dirs = if tv_dirs.is_empty() { one("tv_dir") } else { tv_dirs };
+    Some((movie_dirs, tv_dirs))
+}
+
 fn main() {
     // Args:
     //   --screenshot <out.png>          write a PNG of the UI and exit
@@ -49,8 +80,9 @@ fn main() {
         }
     }
 
-    // If --load-example was given, load the real library through the
-    // tmm-rust backend (parser + storage + scraper) before we show the UI.
+    // Startup: prefer the persisted library (tmm-storage JSON db). When the
+    // db is empty, scan the folders from data/config.json with the NFO
+    // parsers, persist them, and display the real contents.
     let (movies, shows, sets, startup_status) = match &load_example {
         Some(json) => {
             let loaded = backend::load_example(json, &storage_dir);
@@ -62,10 +94,50 @@ fn main() {
             )
         }
         None => {
-            // Default: in-memory sample library (no disk I/O).
-            let lib = backend::sample_library();
-            let (m, s, st) = backend::library_to_laf(&lib);
-            (m, s, st, "Ready.".into())
+            let (movies, shows, sets, files) = backend::load_from_storage(&storage_dir);
+            if movies.is_empty() && shows.is_empty() {
+                match config_dirs() {
+                    Some((movie_dirs, tv_dirs)) => {
+                        let (m, mf) = backend::scan_movies(&movie_dirs);
+                        let (s, tf) = backend::scan_tv(&tv_dirs);
+                        let mut files = files;
+                        files.extend(mf);
+                        files.extend(tf);
+                        backend::save_to_storage(&storage_dir, &m, &s, &files);
+                        let (mr, sr, st) = backend::core_library_to_laf(&m, &s, &[], &files);
+                        (
+                            mr,
+                            sr,
+                            st,
+                            format!(
+                                "Scanned {} → {} movies, {} TV shows (saved to {})",
+                                [movie_dirs, tv_dirs].concat().iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "),
+                                m.len(),
+                                s.len(),
+                                storage_dir.display()
+                            ),
+                        )
+                    }
+                    None => {
+                        let lib = backend::sample_library();
+                        let (m, s, st) = backend::library_to_laf(&lib);
+                        (m, s, st, "Ready. (no db, no config — showing sample library)".into())
+                    }
+                }
+            } else {
+                let (mr, sr, st) = backend::core_library_to_laf(&movies, &shows, &sets, &files);
+                (
+                    mr,
+                    sr,
+                    st,
+                    format!(
+                        "Loaded {} movies + {} TV shows from {}",
+                        movies.len(),
+                        shows.len(),
+                        storage_dir.display()
+                    ),
+                )
+            }
         }
     };
 
@@ -83,6 +155,7 @@ fn main() {
         // App so every widget can reference them by name.
         let icons = app::Icons::preload(&cc.egui_ctx);
         let mut start = app::App::new(movies, shows, sets, icons);
+        start.storage_dir = storage_dir.clone();
         start.status = startup_status;
         Ok(Box::new(TmmRunner {
             state: start,

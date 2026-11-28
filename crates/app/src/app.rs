@@ -197,6 +197,8 @@ pub struct App {
     pub icons: Icons,
     pub category: Category,
     pub panel: PanelTab,
+    /// Where the tmm-storage JSON database lives (movies/, tvshows/, media_files/).
+    pub storage_dir: std::path::PathBuf,
     pub rows: Vec<Row>,
     pub selected: u64,
     pub multi: HashSet<u64>,
@@ -235,6 +237,7 @@ impl App {
             icons,
             category: Category::Movies,
             panel: PanelTab::Details,
+            storage_dir: std::path::PathBuf::new(),
             rows,
             selected: first,
             multi: HashSet::new(),
@@ -346,6 +349,22 @@ fn tree_row(
     label: &str,
     tail: &str,
 ) -> bool {
+    tree_row_id(ui, ui.id().with("row"), depth, expandable, expanded, selected, label, tail)
+}
+
+/// The real implementation, taking an explicit interaction `id` so callers
+/// can disambiguate rows (the label text alone is NOT unique — two movies
+/// can share a title, which used to trip egui's duplicate-id check).
+fn tree_row_id(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    depth: u32,
+    expandable: bool,
+    expanded: bool,
+    selected: bool,
+    label: &str,
+    tail: &str,
+) -> bool {
     let indent = 8.0 + (depth as f32) * 16.0;
     let line_h = 20.0;
     let row_w = f32::max(ui.available_width() - indent, 40.0);
@@ -360,19 +379,19 @@ fn tree_row(
         } else {
             ui.add_space(12.0);
         }
-        let mut lab = egui::RichText::new(label).size(if depth == 0 { 12.0 } else { 11.0 }).truncate();
+        let mut lab = egui::RichText::new(label).size(if depth == 0 { 12.0 } else { 11.0 });
         if selected {
             lab = lab.color(TEXT);
         }
-        ui.add(egui::Label::new(lab));
+        ui.add(egui::Label::new(lab).truncate());
         if !tail.is_empty() {
-            let mut tl = egui::RichText::new(tail).color(TEXT_DIM).size(10.5).truncate();
-            ui.add(egui::Label::new(tl));
+            let tl = egui::RichText::new(tail).color(TEXT_DIM).size(10.5);
+            ui.add(egui::Label::new(tl).truncate());
         }
     });
     let row_rect = egui::Rect::from_min_max(
         row_top,
-        row_top + egui::vec2(f32::max(row_w, content.rect.width()), line_h),
+        row_top + egui::vec2(f32::max(row_w, content.response.rect.width()), line_h),
     );
 
     // Selection background + accent bar (painter only, no layout effect).
@@ -385,8 +404,7 @@ fn tree_row(
         );
     }
 
-    ui.interact(row_rect, ui.id().with("row").with(depth).with(label), egui::Sense::click())
-        .clicked()
+    ui.interact(row_rect, id, egui::Sense::click()).clicked()
 }
 
 // ── inspector views ────────────────────────────────────────────────────
@@ -622,10 +640,10 @@ fn tree_movies(ui: &mut egui::Ui, app: &mut App) {
     let rows = app.visible_rows();
     let ctrl = ui.input(|i| i.modifiers.ctrl);
     egui::ScrollArea::vertical().id_source("tree_movies").auto_shrink([false, false]).show(ui, |ui| {
-        for r in &rows {
+        for (i, r) in rows.iter().enumerate() {
             let sel = app.multi.contains(&r.id) || app.selected == r.id;
             let tail = format!("{} · {}", r.year.map(|y| y.to_string()).unwrap_or_default(), r.certification);
-            if tree_row(ui, 0, false, false, sel, r.title.as_str(), &tail) {
+            if tree_row_id(ui, ui.id().with("movie_row").with(i), 0, false, false, sel, r.title.as_str(), &tail) {
                 if ctrl {
                     if app.multi.contains(&r.id) {
                         app.multi.remove(&r.id);

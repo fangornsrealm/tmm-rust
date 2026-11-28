@@ -1,21 +1,22 @@
 //! Backend adapter — pulls in the tmm-rust core crate and maps those entities
 //! onto the LAF's `Row` model.
 //!
-//! What we use (tmm-core):
-//!   • `Movie`, `TvShow`, `Season`, `Episode`, `Person`, `Rating`,
-//!     `Trailer`, `MediaIds` (movie + tvshow modules)
-//!   • `MediaFile`, `MediaFileType`, `MediaFileSubtitle`, `MediaFileAudioStream`
-//!     (entities module)
-//!   • `MovieSet` (movie_set module)
-//!   • `Storage` (storage module — currently a façade; real impl pending)
-//!   • `TaskManager` (task module — for batch operations we don't use in the
-//!     LAF clone, but available for a real backend)
+//! What we use:
+//!   • `tmm_core` — `Movie`, `TvShow`, `Season`, `Episode`, `Person`,
+//!     `Rating`, `Trailer`, `MediaIds`, `MovieSet`, and the `entities`
+//!     module (`MediaFile`, `MediaFileType`, …).
+//!   • `tmm_core::media_file` — the `MediaFile` entity with a stable `id`,
+//!     and `extract_media_info` (shells out to the `mediainfo` CLI).
+//!   • `tmm_core::nfo` — Kodi-style NFO parsers for movies and TV shows.
+//!   • `tmm_storage` — `MovieStore`, `TvShowStore`, `MovieSetStore` and
+//!     `MediaFileStore` for JSON persistence on disk.
+//!   • `tmm_parsers` — the batch / MediaInfo-XML parsing pipeline.
+//!   • `tmm_scraper` — the TMDB response parsers.
 //!
-//! What we do NOT use:
-//!   • `tmm-rust/crates/ui` (the Rust GUI — built against egui 0.37, out of scope)
-//!   • `tmm-rust/crates/scraper` (reqwest/https deps — not in our offline set)
-//!   • `tmm-rust/crates/parsers` (NFO parse — nice-to-have but not needed yet)
-//!   • `tmm-rust/crates/native|migration|cli` (JNI / legacy / CLI — orthogonal)
+//! Data flow (the "real" pipeline):
+//!   scan folders → parse NFOs (tmm_core::nfo) → build `Movie` / `TvShow` /
+//!   `MediaFile` entities → save via `tmm_storage` → reload from disk →
+//!   map to the LAF `Row` model for the UI.
 
 // ── public re-exports ─────────────────────────────────────────────────
 pub use tmm_core::{
@@ -27,12 +28,16 @@ pub use tmm_core::{
     },
 };
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::model::{
     Artwork, Category, CrewMember, MediaFile as LAFMediaFile, Rating as LAFRating, Row, Trailer as LATrailer,
 };
+
+/// The persistable media-file entity (has a stable `id`). Distinct from the
+/// richer, id-less `tmm_core::entities::MediaFile` used by the sample path.
+type CoreMediaFile = tmm_core::media_file::MediaFile;
 
 // ── UUID → u64 helpers ────────────────────────────────────────────────
 
@@ -288,6 +293,337 @@ pub fn sample_library() -> Library {
     Library { movies, tv_shows: shows, movie_sets: sets, files }
 }
 
+// ── Real library pipeline: storage (tmm-storage) ───────────────────────
+
+/// Persist the parsed library (movies + tv shows + their media files) to the
+/// JSON stores under `storage_dir` via the tmm-storage crate.
+pub fn save_to_storage(
+    storage_dir: &std::path::Path,
+    movies: &[Movie],
+    shows: &[TvShow],
+    files: &HashMap<Uuid, CoreMediaFile>,
+) -> String {
+    let mut n_files = 0usize;
+    let mut n_ok = 0usize;
+    if let Ok(fs) = tmm_storage::media_file_store::MediaFileStore::new(storage_dir) {
+        for f in files.values() {
+            if fs.save_media_file(f).is_ok() {
+                n_files += 1;
+            }
+        }
+    }
+    if let Ok(ms) = tmm_storage::movie_store::MovieStore::new(storage_dir) {
+        for m in movies {
+            if ms.save_movie(m).is_ok() {
+                n_ok += 1;
+            }
+        }
+    }
+    if let Ok(ts) = tmm_storage::tvshow_store::TvShowStore::new(storage_dir) {
+        for s in shows {
+            if ts.save_tvshow(s).is_ok() {
+                n_ok += 1;
+            }
+        }
+    }
+    format!("saved {n_ok} entr(y/ies) + {n_files} media file(s) to {}", storage_dir.display())
+}
+
+/// Load the persisted library from the JSON stores. Returns
+/// (movies, shows, movie_sets, referenced media files).
+pub fn load_from_storage(
+    storage_dir: &std::path::Path,
+) -> (Vec<Movie>, Vec<TvShow>, Vec<MovieSet>, HashMap<Uuid, CoreMediaFile>) {
+    let mut movies: Vec<Movie> = Vec::new();
+    let mut shows: Vec<TvShow> = Vec::new();
+    let mut sets: Vec<MovieSet> = Vec::new();
+
+    if let Ok(ms) = tmm_storage::movie_store::MovieStore::new(storage_dir) {
+        if let Ok(list) = ms.list_movies() {
+            movies.extend(list);
+        }
+    }
+    if let Ok(ts) = tmm_storage::tvshow_store::TvShowStore::new(storage_dir) {
+        if let Ok(list) = ts.list_tvshows() {
+            shows.extend(list);
+        }
+    }
+    if let Ok(ss) = tmm_storage::movie_set_store::MovieSetStore::new(storage_dir) {
+        if let Ok(list) = ss.list_movie_sets() {
+            sets.extend(list);
+        }
+    }
+
+    // Only keep the media files actually referenced by the entities above.
+    let wanted: HashSet<Uuid> = movies
+        .iter()
+        .flat_map(|m| m.media_files.iter().cloned())
+        .chain(shows.iter().flat_map(|s| {
+            s.media_files
+                .iter()
+                .cloned()
+                .chain(s.episodes.iter().flat_map(|e| e.media_files.iter().cloned()))
+        }))
+        .collect();
+
+    let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+    if let Ok(fs) = tmm_storage::media_file_store::MediaFileStore::new(storage_dir) {
+        if let Ok(list) = fs.list_media_files() {
+            for f in list {
+                if wanted.contains(&f.id) {
+                    files.insert(f.id, f);
+                }
+            }
+        }
+    }
+
+    (movies, shows, sets, files)
+}
+
+// ── Real library pipeline: scanning + parsing (tmm-core NFO parsers) ──
+
+const VIDEO_EXTS: [&str; 8] = ["mkv", "mp4", "avi", "mov", "wmv", "flv", "m4v", "webm"];
+
+fn is_video_file(p: &std::path::Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// Read the size + mtime of a file (0s if it vanished).
+fn file_stats(p: &std::path::Path) -> (i64, i64) {
+    match std::fs::metadata(p) {
+        Ok(m) => {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            (m.len() as i64, mtime)
+        }
+        Err(_) => (0, 0),
+    }
+}
+
+/// Build a `CoreMediaFile` record for a video file and attach it to `files`.
+fn record_video(
+    path: &std::path::Path,
+    files: &mut HashMap<Uuid, CoreMediaFile>,
+) -> Uuid {
+    let (size, _mtime) = file_stats(path);
+    let mut f = CoreMediaFile::new(path.to_path_buf());
+    f.file_type = "VIDEO".to_string();
+    f.file_size = size as u64;
+    let id = f.id;
+    files.insert(id, f);
+    id
+}
+
+/// Scan movie library folders. Each video file becomes a `Movie`, enriched
+/// from its sibling `.nfo` (Kodi movie NFO) when present.
+pub fn scan_movies(dirs: &[std::path::PathBuf]) -> (Vec<Movie>, HashMap<Uuid, CoreMediaFile>) {
+    let mut movies: Vec<Movie> = Vec::new();
+    let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+
+    for dir in dirs {
+        if !dir.exists() {
+            continue;
+        }
+        let mut videos: Vec<std::path::PathBuf> = Vec::new();
+        let mut stack = vec![dir.clone()];
+        while let Some(d) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&d) else { continue };
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if is_video_file(&p) {
+                    videos.push(p);
+                }
+            }
+        }
+
+        for v in videos {
+            let mut movie = tmm_core::nfo::movie::parse_nfo_file(&v.with_extension("nfo"))
+                .unwrap_or_else(|_| {
+                    let mut m = Movie::new();
+                    if let Some(stem) = v.file_stem().and_then(|s| s.to_str()) {
+                        m.title = stem.to_string();
+                        m.sort_title = stem.to_string();
+                    }
+                    m
+                });
+            if movie.title.is_empty() {
+                if let Some(stem) = v.file_stem().and_then(|s| s.to_str()) {
+                    movie.title = stem.to_string();
+                    movie.sort_title = stem.to_string();
+                }
+            }
+            movie.file_path = Some(v.clone());
+            movie.nfo_path = if v.with_extension("nfo").exists() {
+                Some(v.with_extension("nfo"))
+            } else {
+                None
+            };
+            if let Some(folder) = v.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
+                if movie.title.is_empty() {
+                    movie.title = folder.to_string();
+                    movie.sort_title = folder.to_string();
+                }
+            }
+            let fid = record_video(&v, &mut files);
+            movie.media_files.push(fid);
+            movies.push(movie);
+        }
+    }
+
+    movies.sort_by(|a, b| a.title.cmp(&b.title));
+    (movies, files)
+}
+
+/// Scan TV-show library folders. Layout: `root/<Show>/{tvshow.nfo, Season NN/*.mkv}`.
+pub fn scan_tv(dirs: &[std::path::PathBuf]) -> (Vec<TvShow>, HashMap<Uuid, CoreMediaFile>) {
+    let mut shows: Vec<TvShow> = Vec::new();
+    let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let show_dir = e.path();
+            if !show_dir.is_dir() {
+                continue;
+            }
+
+            // Show metadata from tvshow.nfo / tvshow.xml, else the folder name.
+            let mut show = TvShow::new();
+            let nfo = ["tvshow.nfo", "tvshow.xml"]
+                .iter()
+                .map(|n| show_dir.join(n))
+                .find(|p| p.exists());
+            if let Some(p) = &nfo {
+                if let Ok(xml) = std::fs::read_to_string(p) {
+                    if let Ok(parsed) = tmm_core::tvshow::TvShow::from_nfo(&xml) {
+                        show = parsed;
+                    }
+                }
+            }
+            if show.title.is_empty() {
+                if let Some(n) = show_dir.file_name().and_then(|n| n.to_str()) {
+                    show.title = n.to_string();
+                    show.sort_title = n.to_string();
+                }
+            }
+            if let Some(p) = nfo {
+                show.nfo_path = Some(p);
+            }
+
+            // Seasons: sub-directories named "season NN" / "seasonNN".
+            let mut seasons: Vec<Season> = Vec::new();
+            let mut episodes: Vec<Episode> = Vec::new();
+            if let Ok(se) = std::fs::read_dir(&show_dir) {
+                for sd in se.flatten() {
+                    let sp = sd.path();
+                    let is_season = sp.is_dir()
+                        && sd
+                            .file_name()
+                            .to_string_lossy()
+                            .to_lowercase()
+                            .strip_prefix("season")
+                            .and_then(|r| r.trim_start_matches([' ', '_', '-']).parse::<u32>().ok())
+                            .is_some();
+                    if !is_season {
+                        continue;
+                    }
+                    let snum = sd
+                        .file_name()
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .strip_prefix("season")
+                        .unwrap()
+                        .trim_start_matches([' ', '_', '-'])
+                        .parse::<u32>()
+                        .unwrap_or(0);
+
+                    let mut eps_in = 0u32;
+                    if let Ok(videos) = std::fs::read_dir(&sp) {
+                        for ve in videos.flatten() {
+                            let vp = ve.path();
+                            if !vp.is_file() || !is_video_file(&vp) {
+                                continue;
+                            }
+                            let mut ep = Episode {
+                                episode_number: 0,
+                                season_number: snum,
+                                title: String::new(),
+                                plot: None,
+                                release_date: None,
+                                rating: None,
+                                directors: Vec::new(),
+                                writers: Vec::new(),
+                                guest_stars: Vec::new(),
+                                media_files: Vec::new(),
+                            };
+                            let epnfo = vp.with_extension("nfo");
+                            if epnfo.exists() {
+                                if let Ok(xml) = std::fs::read_to_string(&epnfo) {
+                                    if let Ok(mut parsed) = tmm_core::tvshow::parse_episode_nfo(&xml) {
+                                        parsed.season_number = snum.max(parsed.season_number);
+                                        ep = parsed;
+                                    }
+                                }
+                            }
+                            if ep.title.is_empty() {
+                                if let Some(stem) = vp.file_stem().and_then(|s| s.to_str()) {
+                                    ep.title = stem.to_string();
+                                }
+                            }
+                            if ep.episode_number == 0 {
+                                // Try "… S02E48 …" or a leading number in the name.
+                                let name = vp
+                                    .file_stem()
+                                    .map(|s| s.to_string_lossy().to_lowercase())
+                                    .unwrap_or_default();
+                                if let Some(pos) = name.find("e") {
+                                    if let Ok(n) = name[pos + 1..].chars().take(3).collect::<String>().trim_end().parse::<u32>() {
+                                        ep.episode_number = n;
+                                    }
+                                }
+                            }
+                            let fid = record_video(&vp, &mut files);
+                            ep.media_files.push(fid);
+                            episodes.push(ep);
+                            eps_in += 1;
+                        }
+                    }
+                    seasons.push(Season {
+                        season_number: snum,
+                        episode_count: eps_in,
+                        artwork_path: None,
+                    });
+                }
+            }
+            seasons.sort_by_key(|s| s.season_number);
+            show.seasons = seasons;
+            show.episodes = episodes;
+            if !show.file_path.is_none() {
+                if let Some(first) = show.episodes.first() {
+                    if let Some(fid) = first.media_files.first() {
+                        if let Some(f) = files.get(fid) {
+                            show.file_path = Some(f.file_path.clone());
+                        }
+                    }
+                }
+            }
+            shows.push(show);
+        }
+    }
+
+    shows.sort_by(|a, b| a.title.cmp(&b.title));
+    (shows, files)
+}
+
 // ── Map tmm-core → LAF Row ────────────────────────────────────────────
 
 /// Movie → Row (the LAF's table row).
@@ -471,6 +807,193 @@ pub fn set_to_row(set: &MovieSet, movies: &HashMap<Uuid, Movie>) -> Row {
         r.external_id = format!("TMDB {tmdb} · IMDB {}", set.imdb_id.as_deref().unwrap_or("-"));
     }
     r
+}
+
+// ── Real core entities → LAF Rows (the display path) ──────────────────
+
+/// A `CoreMediaFile` (video record) → one LAF media-file table row.
+pub fn core_file_to_laf(f: &CoreMediaFile) -> LAFMediaFile {
+    LAFMediaFile {
+        filename: f.file_name.clone(),
+        mtype: f.file_type.clone(),
+        size_kib: f.file_size as f64 / 1024.0,
+        video_codec: f.video_codec.clone().unwrap_or_else(|| "-".into()),
+        audio_codec: f.audio_codec.clone().unwrap_or_else(|| "-".into()),
+        resolution: match (f.width, f.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => format!("{}x{}", w, h),
+            _ => "-".into(),
+        },
+        runtime: f
+            .duration
+            .map(|d| format!("{} min", d / 60))
+            .unwrap_or_else(|| "-".into()),
+        subtitle: f.subtitle_languages.join(", "),
+        created: f.date_added.format("%d.%m.%Y").to_string(),
+    }
+}
+
+/// A core `Movie` → LAF Row (the real display path).
+pub fn core_movie_to_row(m: &Movie, files: &HashMap<Uuid, CoreMediaFile>) -> Row {
+    let mut r = Row::default_for(Category::Movies, &m.title, uuid_to_u64(&m.id));
+    r.sort_title = m.sort_title.clone();
+    r.year = m.year;
+    r.runtime = m
+        .runtime
+        .map(|mins| format!("{} min", mins))
+        .or_else(|| {
+            m.media_files
+                .iter()
+                .find_map(|fid| files.get(fid))
+                .and_then(|f| f.duration.map(|d| format!("{} min", d / 60)))
+        })
+        .unwrap_or_else(|| "-".into());
+    r.certification = m.mpaa.clone().unwrap_or_default();
+    r.tagline = m.tagline.clone().unwrap_or_default();
+    r.plot = m.plot.clone().unwrap_or_else(|| m.outline.clone().unwrap_or_default());
+    r.external_id = format!(
+        "TMDB {} · IMDB {}",
+        m.ids.tmdb_id.unwrap_or_default(),
+        m.ids.imdb_id.as_deref().unwrap_or("-")
+    );
+    r.date_added = m.date_added.format("%d.%m.%Y").to_string();
+    for p in m.actors.iter().chain(m.directors.iter()).chain(m.writers.iter()) {
+        r.crew.push(CrewMember {
+            name: p.name.clone(),
+            role: p.role.clone().unwrap_or_else(|| "Crew".into()),
+        });
+    }
+    for fid in &m.media_files {
+        if let Some(f) = files.get(fid) {
+            r.media_files.push(core_file_to_laf(f));
+        }
+    }
+    for tr in &m.trailers {
+        r.trailers.push(LATrailer {
+            source: "link".into(),
+            quality: tr.quality.clone().unwrap_or_default(),
+            name: tr.url.clone(),
+        });
+    }
+    for rt in &m.ratings {
+        r.ratings.push(LAFRating {
+            source: rt.source.clone(),
+            value: rt.value,
+            votes: rt.votes,
+            user: rt.user,
+        });
+    }
+    r.genres = m.genres.clone();
+    r
+}
+
+/// A core `TvShow` → LAF Row, with seasons/episodes filled for the tree UI.
+pub fn core_show_to_row(s: &TvShow, files: &HashMap<Uuid, CoreMediaFile>) -> Row {
+    let mut r = Row::default_for(Category::TvShows, &s.title, uuid_to_u64(&s.id));
+    r.sort_title = s.sort_title.clone();
+    r.year = s.year;
+    r.show_status = if s.play_count == 0 { "Continuing".into() } else { "Ended".into() };
+    r.tagline = s.tagline.clone().unwrap_or_default();
+    r.plot = s.plot.clone().unwrap_or_default();
+    r.external_id = format!(
+        "TVDB {} · TMDB {} · IMDB {}",
+        s.ids.tvdb_id.unwrap_or_default(),
+        s.ids.tmdb_id.unwrap_or_default(),
+        s.ids.imdb_id.as_deref().unwrap_or("-")
+    );
+    r.seasons_total = s.seasons.iter().map(|x| x.season_number).max().unwrap_or(0);
+    r.episodes_total = s.episodes.len() as u32;
+    r.date_added = s.date_added.format("%d.%m.%Y").to_string();
+    r.crew = s
+        .actors
+        .iter()
+        .chain(s.creators.iter())
+        .map(|p| CrewMember {
+            name: p.name.clone(),
+            role: p
+                .role
+                .clone()
+                .unwrap_or_else(|| if s.creators.iter().any(|c| c.name == p.name) {
+                    "Creator".into()
+                } else {
+                    "Actor".into()
+                }),
+        })
+        .collect();
+    if let Some(rt) = s.rating.as_ref() {
+        r.ratings.push(LAFRating {
+            source: rt.source.clone(),
+            value: rt.value,
+            votes: None,
+            user: false,
+        });
+    }
+    r.genres = s.genres.clone();
+
+    // Seasons / episodes for the tree UI (Row::seasons).
+    for season in &s.seasons {
+        let eps: Vec<crate::model::Episode> = s
+            .episodes
+            .iter()
+            .filter(|e| e.season_number == season.season_number)
+            .map(|e| {
+                let runtime = e
+                    .media_files
+                    .iter()
+                    .find_map(|fid| files.get(fid))
+                    .and_then(|f| f.duration.map(|d| format!("{} min", d / 60)))
+                    .unwrap_or_else(|| "-".into());
+                crate::model::Episode {
+                    number: e.episode_number,
+                    title: e.title.clone(),
+                    runtime,
+                    watched: false,
+                }
+            })
+            .collect();
+        r.seasons.push(crate::model::Season {
+            number: season.season_number,
+            year: s.year,
+            plot: String::new(),
+            episodes: eps,
+        });
+    }
+    // Media files of the show (first episode files are enough for the table).
+    for fid in &s.media_files {
+        if let Some(f) = files.get(fid) {
+            r.media_files.push(core_file_to_laf(f));
+        }
+    }
+    r
+}
+
+/// Map a full core library to the LAF `Row` model (movies, shows, sets).
+pub fn core_library_to_laf(
+    movies: &[Movie],
+    shows: &[TvShow],
+    sets: &[MovieSet],
+    files: &HashMap<Uuid, CoreMediaFile>,
+) -> (Vec<Row>, Vec<Row>, Vec<Row>) {
+    let m_by_id: HashMap<Uuid, Movie> =
+        movies.iter().map(|m| (m.id, m.clone())).collect();
+    let movie_rows: Vec<Row> = movies.iter().map(|m| core_movie_to_row(m, files)).collect();
+    let show_rows: Vec<Row> = shows.iter().map(|s| core_show_to_row(s, files)).collect();
+    let set_rows: Vec<Row> = sets
+        .iter()
+        .map(|set| {
+            let mut r = Row::default_for(Category::MovieSets, &set.name, uuid_to_u64(&set.id));
+            r.year = set.year;
+            r.plot = set.plot.clone().unwrap_or_default();
+            r.tagline = set.tagline.clone().unwrap_or_default();
+            r.runtime = format!("{} movies", set.movie_ids.len());
+            r.members = set
+                .movie_ids
+                .iter()
+                .filter_map(|id| m_by_id.get(id).map(|m| m.title.clone()))
+                .collect();
+            r
+        })
+        .collect();
+    (movie_rows, show_rows, set_rows)
 }
 
 /// Convenience: build a HashMap<Uuid, Movie> from a movie list (for lookup
@@ -731,41 +1254,88 @@ pub fn refresh_source_dir(
     )
 }
 
-/// Toolbar action: "Refresh movies" or "Refresh TV shows" or "Refresh selected".
+/// Rebuild the UI rows (all three categories) from the library currently
+/// persisted in `app.storage_dir`.
+fn rebuild_rows(app: &mut crate::app::App) -> (usize, usize, usize) {
+    let (movies, shows, sets, files) = load_from_storage(&app.storage_dir);
+    let (m, s, st) = core_library_to_laf(&movies, &shows, &sets, &files);
+    let first = m
+        .iter()
+        .chain(s.iter())
+        .find(|r| r.category == app.category)
+        .map(|r| r.id)
+        .unwrap_or(0);
+    app.rows = [m, s, st].concat();
+    app.selected = first;
+    app.multi.clear();
+    app.expanded.clear();
+    (movies.len(), shows.len(), sets.len())
+}
+
+/// Toolbar action: "Refresh movies" / "Refresh TV shows" / …
+///
+/// Rescans the folders configured in Options, runs the NFO parsers over the
+/// found media, persists the result through tmm-storage, and reloads the
+/// UI from storage — so the list shows the real library on disk.
 pub fn refresh(app: &mut crate::app::App, what: &str) {
     match what {
         "Refresh movies" => {
-            let dir = std::path::PathBuf::from(app.opt_folder.as_str());
-            app.status = refresh_source_dir(&dir, "movies");
+            let dirs: Vec<std::path::PathBuf> = app
+                .opt_folder
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .collect();
+            if dirs.is_empty() {
+                app.status = "Refresh movies: no folder configured in Options → Movies".into();
+                return;
+            }
+            if !dirs.iter().any(|d| d.exists()) {
+                app.status = format!(
+                    "Refresh movies: folder not found — {} (check Options)",
+                    dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
+                );
+                return;
+            }
+            let (movies, files) = scan_movies(&dirs);
+            let saved = save_to_storage(&app.storage_dir, &movies, &[], &files);
+            let (nm, ns, nt) = rebuild_rows(app);
+            app.status = format!(
+                "Refresh movies: {} movies from {} — {}; library: {nm} movies, {ns} shows, {nt} sets",
+                movies.len(),
+                dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "),
+                saved
+            );
         }
         "Refresh TV shows" => {
-            if app.opt_tv_folders.is_empty() {
+            let dirs: Vec<std::path::PathBuf> = app
+                .opt_tv_folders
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .collect();
+            if dirs.is_empty() {
                 app.status = "Refresh TV shows: no folders configured in Options → TV shows".into();
-            } else {
-                let mut lines: Vec<String> = Vec::new();
-                for (i, f) in app.opt_tv_folders.iter().enumerate() {
-                    let p = std::path::PathBuf::from(f.as_str());
-                    let part = if p.exists() {
-                        let cfg = tmm_parsers::batch_loader::BatchLoaderConfig {
-                            media_directories: vec![p.clone()],
-                            scan_subdirectories: true,
-                            parse_nfo_files: true,
-                            parse_mediatool_xml: true,
-                            output_directory: None,
-                        };
-                        let mut bl = tmm_parsers::BatchLoader::new(cfg);
-                        let files = bl.scan_media_files();
-                        bl.parse_nfo_files(&files);
-                        bl.parse_mediatool_xml_files(&files);
-                        format!("{i}: {:?} → {} file(s), {} result(s)",
-                            p.display(), files.len(), bl.get_results().len())
-                    } else {
-                        format!("{i}: {:?} → not found", p.display())
-                    };
-                    lines.push(part);
-                }
-                app.status = "Refresh TV shows — ".to_string() + &lines.join("; ");
+                return;
             }
+            if !dirs.iter().any(|d| d.exists()) {
+                app.status = format!(
+                    "Refresh TV shows: folders not found — {} (check Options)",
+                    dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
+                );
+                return;
+            }
+            let (shows, files) = scan_tv(&dirs);
+            let saved = save_to_storage(&app.storage_dir, &[], &shows, &files);
+            let (nm, ns, nt) = rebuild_rows(app);
+            app.status = format!(
+                "Refresh TV shows: {} shows from {} — {}; library: {nm} movies, {ns} shows, {nt} sets",
+                shows.len(),
+                dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "),
+                saved
+            );
         }
         "Refresh selected" => {
             let n = app.multi.len();

@@ -37,6 +37,37 @@ pub fn parse_nfo(content: &str) -> Result<TvShow, NfoError> {
     let mut rating_value = 0.0_f32;
     let mut has_rating = false;
 
+    // Route a decoded text / CDATA body through the active field handler.
+    macro_rules! text_body {
+        ($text:expr) => {
+            let text = $text;
+            if !text.is_empty() {
+                match t {
+                    T::Title => show.title = text,
+                    T::OriginalTitle => show.original_title = Some(text),
+                    T::SortTitle => show.sort_title = text,
+                    T::Plot => show.plot = Some(text),
+                    T::Tagline => show.tagline = Some(text),
+                    T::Year => show.year = text.parse().ok(),
+                    T::Rating => if let Ok(v) = text.parse::<f32>() {
+                        rating_value = v; has_rating = true;
+                    },
+                    T::Genre => show.genres.push(text),
+                    T::ActorName => actor_name = text,
+                    T::Creator => show.creators.push(Person { name: text, role: None }),
+                    T::Studio => if show.studio.is_none() { show.studio = Some(text); },
+                    T::Watched => show.watched = text.eq_ignore_ascii_case("true") || text == "1",
+                    T::Playcount => show.play_count = text.parse().unwrap_or(0),
+                    T::Premiered => if let Some(dt) = parse_nfo_date(&text) {
+                        show.release_date = Some(dt);
+                        if show.year.is_none() { show.year = Some(dt.year()); }
+                    },
+                    T::None => {}
+                }
+            }
+        };
+    }
+
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => match e.local_name().into_inner() {
@@ -58,31 +89,10 @@ pub fn parse_nfo(content: &str) -> Result<TvShow, NfoError> {
                 _ => {}
             },
             Ok(Event::Text(e)) => {
-                let text = e.unescape()?.to_string();
-                if !text.is_empty() {
-                    match t {
-                        T::Title => show.title = text,
-                        T::OriginalTitle => show.original_title = Some(text),
-                        T::SortTitle => show.sort_title = text,
-                        T::Plot => show.plot = Some(text),
-                        T::Tagline => show.tagline = Some(text),
-                        T::Year => show.year = text.parse().ok(),
-                        T::Rating => if let Ok(v) = text.parse::<f32>() {
-                            rating_value = v; has_rating = true;
-                        },
-                        T::Genre => show.genres.push(text),
-                        T::ActorName => actor_name = text,
-                        T::Creator => show.creators.push(Person { name: text, role: None }),
-                        T::Studio => if show.studio.is_none() { show.studio = Some(text); },
-                        T::Watched => show.watched = text.eq_ignore_ascii_case("true") || text == "1",
-                        T::Playcount => show.play_count = text.parse().unwrap_or(0),
-                        T::Premiered => if let Some(dt) = parse_nfo_date(&text) {
-                            show.release_date = Some(dt);
-                            if show.year.is_none() { show.year = Some(dt.year()); }
-                        },
-                        T::None => {}
-                    }
-                }
+                text_body!(e.unescape()?.to_string());
+            }
+            Ok(Event::CData(e)) => {
+                text_body!(String::from_utf8_lossy(&e).into_owned());
             }
             Ok(Event::End(e)) => {
                 if e.local_name().into_inner() == b"actor" {
