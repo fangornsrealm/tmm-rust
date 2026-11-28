@@ -300,34 +300,42 @@ fn tree_row(
     let indent = 8.0 + (depth as f32) * 16.0;
     let line_h = 20.0;
     let row_w = f32::max(ui.available_width() - indent, 40.0);
-    // Draw selection / hover background first (painter doesn't affect layout).
-    let rect0 = egui::Rect::from_min_max(
-        ui.cursor().min,
-        ui.cursor().min + egui::vec2(row_w, line_h),
-    );
+    // Allocate the row, then drive a CLICK-sense interaction over the full row.
+    //
+    // egui 0.28 builds `ui.horizontal`'s container response with
+    // `Sense::hover()`, so `resp.response.clicked()` there always returns
+    // false.  We therefore paint the row content (labels use hover sense and
+    // never steal the click), and then call `ui.interact(rect, id,
+    // Sense::click())` ourselves so the whole row is clickable.
+    let (rect, _content) = {
+        let top = ui.cursor().min;
+        let resp = ui.horizontal(|ui| {
+            ui.add_space(indent);
+            if expandable {
+                ui.add(egui::Label::new(egui::RichText::new(if expanded { "▾" } else { "▸" }).color(TEXT_DIM).monospace()));
+            } else {
+                ui.add_space(12.0);
+            }
+            ui.add(egui::Label::new(egui::RichText::new(label).size(if depth == 0 { 12.0 } else { 11.0 })));
+            if !tail.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(tail).color(TEXT_DIM).size(10.5)));
+            }
+        });
+        let r = egui::Rect::from_min_max(top, top + egui::vec2(row_w, line_h));
+        (r, resp)
+    };
+
     if selected {
-        ui.painter().rect_filled(rect0, 0.0, ROW_SEL);
+        ui.painter().rect_filled(rect, 0.0, ROW_SEL);
         ui.painter().vline(
-            ui.cursor().min.x,
-            egui::Rangef::new(f32::from(rect0.min.y), f32::from(rect0.max.y)),
+            rect.min.x,
+            egui::Rangef::new(f32::from(rect.min.y), f32::from(rect.max.y)),
             egui::Stroke::new(2.0f32, ACCENT),
         );
     }
-    // Indent, optional caret, and label.
-    let resp = ui.horizontal(|ui| {
-        ui.add_space(indent);
-        if expandable {
-            let mark = if expanded { "▾" } else { "▸" };
-            ui.add(egui::Label::new(egui::RichText::new(mark).color(TEXT_DIM).monospace()));
-        } else {
-            ui.add_space(12.0);
-        }
-        ui.add(egui::Label::new(egui::RichText::new(label).size(if depth == 0 { 12.0 } else { 11.0 })));
-        if !tail.is_empty() {
-            ui.add(egui::Label::new(egui::RichText::new(tail).color(TEXT_DIM).size(10.5)));
-        }
-    });
-    resp.response.clicked()
+    let sense = egui::Sense::click();
+    let click = ui.interact(rect, egui::Id::new("tree_row").with(label).with(depth), sense);
+    click.clicked()
 }
 
 // ── inspector views ────────────────────────────────────────────────────

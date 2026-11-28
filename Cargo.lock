@@ -3588,25 +3588,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tmm-app"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "eframe",
- "egui",
- "egui_glow",
- "epaint",
- "image",
- "serde",
- "serde_json",
- "tmm-core",
- "tmm-parsers",
- "tmm-scraper",
- "tmm-storage",
- "uuid",
-]
-
-[[package]]
 name = "tmm-core"
 version = "0.1.0"
 dependencies = [
@@ -3639,6 +3620,25 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tmm-core",
+ "uuid",
+]
+
+[[package]]
+name = "tmm-rust"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "eframe",
+ "egui",
+ "egui_glow",
+ "epaint",
+ "image",
+ "serde",
+ "serde_json",
+ "tmm-core",
+ "tmm-parsers",
+ "tmm-scraper",
+ "tmm-storage",
  "uuid",
 ]
 
