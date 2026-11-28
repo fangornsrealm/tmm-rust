@@ -6,8 +6,6 @@ use tmm_core::movie::Movie;
 use tmm_core::tvshow::TvShow;
 use tmm_core::media_file::MediaFile;
 use uuid::Uuid;
-use std::fs;
-use serde_json;
 
 #[derive(thiserror::Error, Debug)]
 pub enum StorageError {

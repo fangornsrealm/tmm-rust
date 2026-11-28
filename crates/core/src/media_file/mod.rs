@@ -13,6 +13,10 @@ pub struct MediaFile {
     pub file_name: String,
     pub file_size: u64,
     pub file_type: String,
+    /// Absolute path of the file itself (used to display artwork; empty for
+    /// records saved before this field existed).
+    #[serde(default)]
+    pub path: String,
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
     pub duration: Option<u32>,
@@ -37,6 +41,7 @@ impl MediaFile {
             file_name,
             file_size: 0,
             file_type: String::new(),
+            path: String::new(),
             video_codec: None,
             audio_codec: None,
             duration: None,
@@ -64,6 +69,7 @@ impl MediaFile {
             file_name,
             file_size: metadata.len(),
             file_type: String::new(),
+            path: file_path.to_string_lossy().into_owned(),
             video_codec: None,
             audio_codec: None,
             duration: None,
@@ -102,6 +108,7 @@ impl Default for MediaFile {
 /// is not installed or the file has no video track.
 pub fn extract_media_info(file_path: &PathBuf) -> Result<MediaFile, MediaFileError> {
     let mut mf = MediaFile::new(file_path.clone());
+    mf.path = file_path.to_string_lossy().into_owned();
 
     let xml = run_mediainfo_xml(file_path)
         .ok_or_else(|| MediaFileError::Parsing("mediainfo not found on PATH or failed to run".into()))?;

@@ -15,7 +15,6 @@ use std::collections::HashSet;
 use egui::{Color32, Rounding};
 
 use crate::model::{Category, PanelTab, Row};
-use crate::backend::Library;
 
 /// All user-configurable settings (Options panel).  Persisted as
 /// `settings.json` inside the data directory, so state such as the
@@ -193,8 +192,32 @@ pub enum Node {
     Member(u64, usize),
 }
 
+impl Node {
+    /// A unique widget id for this node (used as the row's click target so
+    /// egui's duplicate-id check never fires for identically-named rows).
+    pub fn as_id(&self) -> egui::Id {
+        let tag: u64 = match self {
+            Node::Show(_) => 1,
+            Node::Season(_, _) => 2,
+            Node::Episode(_, _, _) => 3,
+            Node::Set(_) => 4,
+            Node::Member(_, _) => 5,
+        };
+        let payload: u64 = match self {
+            Node::Show(a) => *a,
+            Node::Season(a, b) => (*a).wrapping_mul(31).wrapping_add(*b as u64),
+            Node::Episode(a, b, c) => (*a).wrapping_mul(31).wrapping_add(*b as u64).wrapping_mul(31).wrapping_add(*c as u64),
+            Node::Set(a) => *a,
+            Node::Member(a, b) => (*a).wrapping_mul(31).wrapping_add(*b as u64),
+        };
+        egui::Id::new(format!("node:{tag}:{payload:#x}"))
+    }
+}
+
 pub struct App {
     pub icons: Icons,
+    /// Artwork images decoded from disk, keyed by file path.
+    pub image_cache: std::collections::HashMap<String, egui::TextureHandle>,
     pub category: Category,
     pub panel: PanelTab,
     /// Where the tmm-storage JSON database lives (movies/, tvshows/, media_files/).
@@ -235,6 +258,7 @@ impl App {
         let first = rows.iter().find(|r| r.category == Category::Movies).map(|r| r.id).unwrap_or(0);
         App {
             icons,
+            image_cache: std::collections::HashMap::new(),
             category: Category::Movies,
             panel: PanelTab::Details,
             storage_dir: std::path::PathBuf::new(),
@@ -300,6 +324,27 @@ fn pair(ui: &mut egui::Ui, label: &str, value: &str) {
     });
 }
 
+/// Load an image from `path` into the app's texture cache (decoding once),
+/// and return an `egui::Image` sized to `size`. Returns `None` if the file
+/// is missing or undecodable.
+fn art_image(app: &mut App, ctx: &egui::Context, path: &str, size: f32) -> Option<egui::Image<'static>> {
+    if path.is_empty() {
+        return None;
+    }
+    if let Some(tex) = app.image_cache.get(path) {
+        return Some(egui::Image::from_texture(tex).max_size(egui::vec2(size, size)));
+    }
+    let Ok(bytes) = std::fs::read(path) else { return None };
+    let Ok(img) = image::load_from_memory(&bytes) else { return None };
+    let rgba = img.to_rgba8();
+    let sw = rgba.width() as usize;
+    let sh = rgba.height() as usize;
+    let color = epaint::ColorImage::from_rgba_unmultiplied([sw, sh], rgba.as_raw());
+    let tex = ctx.load_texture(path, color, Default::default());
+    app.image_cache.insert(path.to_string(), tex.clone());
+    Some(egui::Image::from_texture(&tex).max_size(egui::vec2(size, size)))
+}
+
 fn art_box(ui: &mut egui::Ui, w: f32, h: f32, label: &str, sub: &str) {
     let (_, rect) = ui.allocate_space(egui::Vec2::new(w, h));
     ui.painter().rect_filled(rect, 4.0, THUMB);
@@ -322,6 +367,28 @@ fn art_box(ui: &mut egui::Ui, w: f32, h: f32, label: &str, sub: &str) {
     }
 }
 
+/// An artwork box that shows the real image when `path` is available,
+/// otherwise falls back to the greyed-out placeholder.
+fn art_box_img(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    w: f32,
+    h: f32,
+    label: &str,
+    sub: &str,
+    path: &str,
+) {
+    let img = art_image(app, ui.ctx(), path, h);
+    if let Some(img) = img {
+        ui.add(img.shrink_to_fit());
+        if !sub.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(sub).color(TEXT_DIM).size(9.5)));
+        }
+    } else {
+        art_box(ui, w, h, label, sub);
+    }
+}
+
 fn tab_btn(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     let btn = egui::Button::new(egui::RichText::new(label).color(if active { TEXT } else { TEXT_DIM }))
         .fill(if active { PANEL_HI } else { Color32::TRANSPARENT })
@@ -340,18 +407,6 @@ fn tab_btn(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
 /// and truncate for free) and then drive a `Sense::click()` interaction over
 /// the whole row rect ourselves.  A hover-sense widget never registers as a
 /// click, so it cannot steal the click from the row rect.
-fn tree_row(
-    ui: &mut egui::Ui,
-    depth: u32,
-    expandable: bool,
-    expanded: bool,
-    selected: bool,
-    label: &str,
-    tail: &str,
-) -> bool {
-    tree_row_id(ui, ui.id().with("row"), depth, expandable, expanded, selected, label, tail)
-}
-
 /// The real implementation, taking an explicit interaction `id` so callers
 /// can disambiguate rows (the label text alone is NOT unique — two movies
 /// can share a title, which used to trip egui's duplicate-id check).
@@ -409,14 +464,14 @@ fn tree_row_id(
 
 // ── inspector views ────────────────────────────────────────────────────
 
-fn view_details(ui: &mut egui::Ui, r: &Row) {
+fn view_details(ui: &mut egui::Ui, app: &mut App, r: &Row) {
     if r.category == Category::MovieSets {
         ui.add(egui::Label::new(egui::RichText::new(r.title.clone()).strong().size(15.0)));
         ui.add_space(4.0);
         ui.add(egui::Label::new(egui::RichText::new(r.plot.clone())).wrap_mode(egui::TextWrapMode::Extend));
         ui.add_space(8.0);
         if let Some(a) = r.artwork.first() {
-            art_box(ui, 130.0, 190.0, a.label.as_str(), a.dimensions.as_str());
+            art_box_img(ui, app, 130.0, 190.0, a.label.as_str(), a.dimensions.as_str(), a.path.as_str());
         }
         ui.add_space(8.0);
         pair(ui, "Name", &r.title);
@@ -447,7 +502,16 @@ fn view_details(ui: &mut egui::Ui, r: &Row) {
 
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            art_box(ui, 92.0, 132.0, "Poster", "");
+            let poster = r
+                .artwork
+                .iter()
+                .find(|a| a.label.to_ascii_lowercase().contains("poster"))
+                .or_else(|| r.artwork.first());
+            if let Some(a) = poster {
+                art_box_img(ui, app, 92.0, 132.0, "Poster", a.dimensions.as_str(), a.path.as_str());
+            } else {
+                art_box(ui, 92.0, 132.0, "Poster", "");
+            }
         });
         ui.add_space(8.0);
         ui.vertical(|ui| {
@@ -518,11 +582,29 @@ fn view_details(ui: &mut egui::Ui, r: &Row) {
     }
 }
 
-fn view_cast(ui: &mut egui::Ui, r: &Row) {
+fn view_cast(ui: &mut egui::Ui, app: &mut App, r: &Row) {
     if r.crew.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new("No cast / crew data for this entry.").color(TEXT_DIM)));
         return;
     }
+    // Actor head-shots are stored as CHARACTERART named after the person.
+    let actor_art: std::collections::HashMap<String, String> = r
+        .artwork
+        .iter()
+        .filter(|a| a.label == "CHARACTERART" && !a.path.is_empty())
+        .map(|a| {
+            let n = a
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .replace('_', " ");
+            (n.to_lowercase(), a.path.clone())
+        })
+        .collect();
     egui::ScrollArea::vertical().id_source("cast_list").auto_shrink([true, false]).show(ui, |ui| {
         for (i, c) in r.crew.iter().enumerate() {
             if i > 0 {
@@ -530,15 +612,21 @@ fn view_cast(ui: &mut egui::Ui, r: &Row) {
                 ui.add_space(2.0);
             }
             ui.horizontal(|ui| {
-                let (_, rect) = ui.allocate_space(egui::Vec2::new(42.0, 42.0));
-                ui.painter().rect_filled(rect, 6.0, THUMB);
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    c.name.chars().next().unwrap_or('?').to_string(),
-                    egui::FontId::proportional(18.0),
-                    TEXT_DIM,
-                );
+                if let Some(path) = actor_art.get(&c.name.to_lowercase()) {
+                    if let Some(img) = art_image(app, ui.ctx(), path, 42.0) {
+                        ui.add(img);
+                    }
+                } else {
+                    let (_, rect) = ui.allocate_space(egui::Vec2::new(42.0, 42.0));
+                    ui.painter().rect_filled(rect, 6.0, THUMB);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        c.name.chars().next().unwrap_or('?').to_string(),
+                        egui::FontId::proportional(18.0),
+                        TEXT_DIM,
+                    );
+                }
                 ui.add_space(10.0);
                 ui.vertical(|ui| {
                     ui.add(egui::Label::new(egui::RichText::new(c.name.clone()).strong()).wrap_mode(egui::TextWrapMode::Extend));
@@ -575,7 +663,7 @@ fn view_files(ui: &mut egui::Ui, r: &Row) {
     });
 }
 
-fn view_artwork(ui: &mut egui::Ui, r: &Row) {
+fn view_artwork(ui: &mut egui::Ui, app: &mut App, r: &Row) {
     if r.artwork.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new("No artwork registered for this entry.").color(TEXT_DIM)));
         return;
@@ -599,18 +687,21 @@ fn view_artwork(ui: &mut egui::Ui, r: &Row) {
         );
         ui.horizontal_wrapped(|ui| {
             for a in &items {
-                art_box(ui, 96.0, 140.0, a.label.as_str(), a.dimensions.as_str());
+                art_box_img(ui, app, 96.0, 140.0, a.label.as_str(), a.dimensions.as_str(), a.path.as_str());
             }
         });
         ui.add_space(8.0);
     }
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new("Placeholder images — a real build would load the files from disk or from TMDB/TVDB.")
-                .color(TEXT_DIM)
-                .size(10.5),
-        ),
-    );
+    let has_real = r.artwork.iter().any(|a| !a.path.is_empty());
+    if !has_real {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("No artwork files on disk next to this entry's media.")
+                    .color(TEXT_DIM)
+                    .size(10.5),
+            ),
+        );
+    }
 }
 
 fn view_trailer(ui: &mut egui::Ui, r: &Row) {
@@ -669,7 +760,7 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
             let open = app.expanded.contains(&sk);
             let sel = app.multi.contains(&r.id);
             let tail = format!("S{} E{} · {}", r.seasons_total, r.episodes_total, r.show_status);
-            if tree_row(ui, 0, true, open, sel, r.title.as_str(), &tail) {
+            if tree_row_id(ui, sk.as_id(), 0, true, open, sel, r.title.as_str(), &tail) {
                 if open {
                     app.expanded.remove(&sk);
                 } else {
@@ -692,7 +783,7 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
                     let sek = Node::Season(r.id, s.number);
                     let sopen = app.expanded.contains(&sek);
                     let tail = format!("{} eps", s.episodes.len());
-                    if tree_row(ui, 1, true, sopen, false, &format!("Season {}", s.number), &tail) {
+                    if tree_row_id(ui, sek.as_id(), 1, true, sopen, false, &format!("Season {}", s.number), &tail) {
                         if sopen {
                             app.expanded.remove(&sek);
                         } else {
@@ -701,10 +792,10 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
                         app.selected = r.id;
                     }
                     if sopen {
-                        for e in &s.episodes {
+                        for (ei, e) in s.episodes.iter().enumerate() {
                             let mark = if e.watched { "✓" } else { " " };
                             let tail = format!("{} {mark}", e.runtime);
-                            if tree_row(ui, 2, false, false, false, &format!("E{:02} {}", e.number, e.title), &tail) {
+                            if tree_row_id(ui, ui.id().with("ep").with(r.id).with(s.number).with(ei), 2, false, false, false, &format!("E{:02} {}", e.number, e.title), &tail) {
                                 app.selected = r.id;
                             }
                         }
@@ -724,7 +815,7 @@ fn tree_sets(ui: &mut egui::Ui, app: &mut App) {
             let open = app.expanded.contains(&sk);
             let sel = app.multi.contains(&r.id);
             let tail = format!("{} movies · {}", r.members.len(), r.runtime);
-            if tree_row(ui, 0, true, open, sel, r.title.as_str(), &tail) {
+            if tree_row_id(ui, sk.as_id(), 0, true, open, sel, r.title.as_str(), &tail) {
                 if open {
                     app.expanded.remove(&sk);
                 } else {
@@ -746,7 +837,7 @@ fn tree_sets(ui: &mut egui::Ui, app: &mut App) {
                 for (i, m) in r.members.iter().enumerate() {
                     let mk = Node::Member(r.id, i);
                     let tail = r.year.map(|y| format!("({})", y)).unwrap_or_default();
-                    if tree_row(ui, 1, true, app.expanded.contains(&mk), false, m, &tail) {
+                    if tree_row_id(ui, mk.as_id(), 1, true, app.expanded.contains(&mk), false, m, &tail) {
                         if app.expanded.contains(&mk) {
                             app.expanded.remove(&mk);
                         } else {
@@ -784,15 +875,19 @@ fn right_pane(ui: &mut egui::Ui, app: &mut App) {
     ui.add_space(4.0);
 
     egui::ScrollArea::vertical().id_source("details_pane").show(ui, |ui| {
-        let row = app.selected_row();
+        // Clone the row: the view fns may borrow `app` mutably (texture cache).
+        let row: Option<Row> = app.selected_row().cloned();
         match row {
-            Some(r) => match app.panel {
-                PanelTab::Details => view_details(ui, r),
-                PanelTab::Cast => view_cast(ui, r),
-                PanelTab::MediaFiles => view_files(ui, r),
-                PanelTab::Artwork => view_artwork(ui, r),
-                PanelTab::Trailer => view_trailer(ui, r),
-            },
+            Some(r) => {
+                let r = &r;
+                match app.panel {
+                    PanelTab::Details => view_details(ui, app, r),
+                    PanelTab::Cast => view_cast(ui, app, r),
+                    PanelTab::MediaFiles => view_files(ui, r),
+                    PanelTab::Artwork => view_artwork(ui, app, r),
+                    PanelTab::Trailer => view_trailer(ui, r),
+                }
+            }
             None => {
                 ui.add(egui::Label::new(egui::RichText::new("Select an entry from the list to show its details.").color(TEXT_DIM)));
                 ui.add_space(10.0);

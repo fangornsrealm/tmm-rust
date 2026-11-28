@@ -416,9 +416,100 @@ fn record_video(
     let mut f = CoreMediaFile::new(path.to_path_buf());
     f.file_type = "VIDEO".to_string();
     f.file_size = size as u64;
+    f.path = path.to_string_lossy().into_owned();
     let id = f.id;
     files.insert(id, f);
     id
+}
+
+/// Artwork file names looked for next to the media, in order of
+/// (suffix, file type). The `*` placeholder is replaced by the entity name
+/// (movie title or "season02" style token).
+const ARTWORK_TYPES: [(&str, &str); 17] = [
+    ("poster.jpg", "POSTER"),
+    ("poster.png", "POSTER"),
+    ("-poster.jpg", "POSTER"),
+    ("-poster.png", "POSTER"),
+    ("fanart.jpg", "FANART"),
+    ("fanart.png", "FANART"),
+    ("-fanart.jpg", "FANART"),
+    ("-fanart.png", "FANART"),
+    ("landscape.jpg", "BANNER"),
+    ("landscape.png", "BANNER"),
+    ("clearlogo.png", "CLEARLOGO"),
+    ("clearlogo.jpg", "CLEARLOGO"),
+    ("-clearlogo.png", "CLEARLOGO"),
+    ("-clearlogo.jpg", "CLEARLOGO"),
+    ("-thumb.jpg", "THUMB"),
+    ("-thumb.png", "THUMB"),
+    ("thumb.jpg", "THUMB"),
+];
+
+/// Record every artwork file found in `dir` into `files` and link it to the
+/// owning entity via the `media_files` vec.
+fn record_artwork(
+    dir: &std::path::Path,
+    base_name: &str,
+    files: &mut HashMap<Uuid, CoreMediaFile>,
+    media_files: &mut Vec<Uuid>,
+) {
+    let mut seen = HashSet::new();
+    for (suffix, kind) in ARTWORK_TYPES {
+        for name in [
+            format!("{base_name}{suffix}"),
+            format!("{suffix}"),
+        ] {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let p = dir.join(&name);
+            if !p.is_file() {
+                continue;
+            }
+            let mut f = CoreMediaFile::new(p.clone());
+            f.file_type = kind.to_string();
+            f.file_size = p.metadata().map(|m| m.len()).unwrap_or(0);
+            f.path = p.to_string_lossy().into_owned();
+            let id = f.id;
+            files.insert(id, f.clone());
+            media_files.push(id);
+        }
+    }
+}
+
+/// Record the head-shots of the *cast of this entry* from the media
+/// directory's `.actors/` folder.
+///
+/// Naming convention: `<Firstname>_<Lastname>.jpg` — spaces in the NFO name
+/// become underscores, capitalization kept as in the NFO (e.g. the NFO name
+/// `Alexa Flexy` maps to `.actors/Alexa_Flexy.jpg`).
+fn record_actor_images(
+    media_dir: &std::path::Path,
+    people: &[String],
+    files: &mut HashMap<Uuid, CoreMediaFile>,
+    media_files: &mut Vec<Uuid>,
+) {
+    let actors_dir = media_dir.join(".actors");
+    if !actors_dir.is_dir() {
+        return;
+    }
+    for name in people {
+        let stem = name.replace(' ', "_");
+        for ext in ["jpg", "jpeg", "png"] {
+            let p = actors_dir.join(format!("{stem}.{ext}"));
+            if !p.is_file() {
+                continue;
+            }
+            let mut f = CoreMediaFile::new(p.clone());
+            f.file_type = "CHARACTERART".to_string();
+            f.file_size = p.metadata().map(|m| m.len()).unwrap_or(0);
+            f.path = p.to_string_lossy().into_owned();
+            let id = f.id;
+            files.insert(id, f.clone());
+            media_files.push(id);
+            break;
+        }
+    }
 }
 
 /// Scan movie library folders. Each video file becomes a `Movie`, enriched
@@ -475,6 +566,18 @@ pub fn scan_movies(dirs: &[std::path::PathBuf]) -> (Vec<Movie>, HashMap<Uuid, Co
             }
             let fid = record_video(&v, &mut files);
             movie.media_files.push(fid);
+            if let Some(dir) = v.parent() {
+                let base = v.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                record_artwork(dir, &base, &mut files, &mut movie.media_files);
+                let people: Vec<String> = movie
+                    .actors
+                    .iter()
+                    .chain(movie.directors.iter())
+                    .chain(movie.writers.iter())
+                    .map(|p| p.name.clone())
+                    .collect();
+                record_actor_images(dir, &people, &mut files, &mut movie.media_files);
+            }
             movies.push(movie);
         }
     }
@@ -607,6 +710,34 @@ pub fn scan_tv(dirs: &[std::path::PathBuf]) -> (Vec<TvShow>, HashMap<Uuid, CoreM
             seasons.sort_by_key(|s| s.season_number);
             show.seasons = seasons;
             show.episodes = episodes;
+
+            // Show-level + season artwork.
+            {
+                let base = show_dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                record_artwork(&show_dir, &base, &mut files, &mut show.media_files);
+                let people: Vec<String> = show
+                    .actors
+                    .iter()
+                    .chain(show.creators.iter())
+                    .map(|p| p.name.clone())
+                    .collect();
+                record_actor_images(&show_dir, &people, &mut files, &mut show.media_files);
+                if let Ok(se) = std::fs::read_dir(&show_dir) {
+                    for sd in se.flatten() {
+                        let sp = sd.path();
+                        let sname = sd.file_name().to_string_lossy().to_lowercase();
+                        if sp.is_dir()
+                            && sname.starts_with("season")
+                            && sname.trim_start_matches("season").trim_start_matches([' ', '_', '-']).parse::<u32>().ok().is_some()
+                        {
+                            record_artwork(&sp, &sname, &mut files, &mut show.media_files);
+                        }
+                    }
+                }
+            }
             if !show.file_path.is_none() {
                 if let Some(first) = show.episodes.first() {
                     if let Some(fid) = first.media_files.first() {
@@ -670,6 +801,7 @@ pub fn movie_to_row(m: &Movie, files: &HashMap<Uuid, MediaFile>) -> Row {
                     label: format!("{:?}", f.r#type).trim_matches('"').to_string(),
                     dimensions: format!("{}x{}", f.video_width, f.video_height),
                     language: "EN".into(),
+                    path: f.path.clone(),
                 });
             } else if f.r#type == MediaFileType::SUBTITLE {
                 r.media_files.push(LAFMediaFile {
@@ -864,7 +996,16 @@ pub fn core_movie_to_row(m: &Movie, files: &HashMap<Uuid, CoreMediaFile>) -> Row
     }
     for fid in &m.media_files {
         if let Some(f) = files.get(fid) {
-            r.media_files.push(core_file_to_laf(f));
+            if f.file_type.starts_with("VIDEO") {
+                r.media_files.push(core_file_to_laf(f));
+            } else {
+                r.artwork.push(Artwork {
+                    label: f.file_type.clone(),
+                    dimensions: "-".into(),
+                    language: String::new(),
+                    path: f.path.clone(),
+                });
+            }
         }
     }
     for tr in &m.trailers {
@@ -957,10 +1098,19 @@ pub fn core_show_to_row(s: &TvShow, files: &HashMap<Uuid, CoreMediaFile>) -> Row
             episodes: eps,
         });
     }
-    // Media files of the show (first episode files are enough for the table).
+    // Media files of the show + artwork (poster/fanart/season art).
     for fid in &s.media_files {
         if let Some(f) = files.get(fid) {
-            r.media_files.push(core_file_to_laf(f));
+            if f.file_type.starts_with("VIDEO") {
+                r.media_files.push(core_file_to_laf(f));
+            } else {
+                r.artwork.push(Artwork {
+                    label: f.file_type.clone(),
+                    dimensions: "-".into(),
+                    language: String::new(),
+                    path: f.path.clone(),
+                });
+            }
         }
     }
     r
@@ -1213,45 +1363,6 @@ pub fn scrape_search(app: &mut crate::app::App, what: &str) {
         _ => format!("{what}?"),
     };
     app.status = result;
-}
-
-/// Scan `dir` with the real `tmm_parsers::BatchLoader` (which uses the movie /
-/// tvshow / mediainfo NFO parsers internally) and report a summary.
-///
-/// This is the real parser path the user asked for ("Refresh movies does
-/// nothing even with a valid source directory").
-pub fn refresh_source_dir(
-    dir: &std::path::Path,
-    kind: &str, // "movies" or "tv_shows"
-) -> String {
-    use tmm_parsers::BatchLoader;
-    use tmm_parsers::batch_loader::BatchLoaderConfig;
-
-    if !dir.exists() {
-        return format!("Refresh {kind}: directory not found — {:?} (check Options)", dir.display());
-    }
-
-    let config = BatchLoaderConfig {
-        media_directories: vec![dir.to_path_buf()],
-        scan_subdirectories: true,
-        parse_nfo_files: true,
-        parse_mediatool_xml: true,
-        output_directory: None,
-    };
-    let mut loader = BatchLoader::new(config);
-    let files = loader.scan_media_files();
-    let n_files = files.len();
-    // Parse NFOs for each discovered media file.
-    loader.parse_nfo_files(&files);
-    // Also parse any MediaInfo XML alongside.
-    loader.parse_mediatool_xml_files(&files);
-    let results = loader.get_results().to_vec();
-    let n_results = results.len();
-
-    format!(
-        "Refresh {}: {} media file(s) found under {:?}; {} NFO/MediaInfo parse result(s)",
-        kind, n_files, dir.display(), n_results
-    )
 }
 
 /// Rebuild the UI rows (all three categories) from the library currently

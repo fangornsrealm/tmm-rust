@@ -85,6 +85,8 @@ pub struct Artwork {
     pub label: String, // Poster / Fanart / Clear logo / Theme
     pub dimensions: String,
     pub language: String, // e.g. "EN" / "DE" ("" = all)
+    /// Absolute path of the image on disk (empty = placeholder only).
+    pub path: String,
 }
 
 #[derive(Clone, PartialEq)]

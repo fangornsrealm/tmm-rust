@@ -48,7 +48,7 @@ fn trailer(source: &str, quality: &str, name: &str) -> Trailer {
 }
 
 fn art(label: &str, dims: &str, lang: &str) -> Artwork {
-    Artwork { label: label.into(), dimensions: dims.into(), language: lang.into() }
+    Artwork { label: label.into(), dimensions: dims.into(), language: lang.into(), path: String::new() }
 }
 
 pub fn sample_movies() -> Vec<Row> {
