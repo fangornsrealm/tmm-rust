@@ -85,8 +85,20 @@ impl TmdbScraper {
 
     /// Search movies by title (and optional year).
     pub fn search_movies(&self, query: &str, year: Option<i32>) -> TmdbResult<Vec<TmdbMovieSearchResult>> {
+        self.search_movies_with_adult(query, year, false)
+    }
+
+    /// Like [`Self::search_movies`] but lets the caller decide whether adult
+    /// titles are included in the TMDB `/search/movie` results (the
+    /// "Allow adult metadata (TMDB)" option).
+    pub fn search_movies_with_adult(
+        &self,
+        query: &str,
+        year: Option<i32>,
+        include_adult: bool,
+    ) -> TmdbResult<Vec<TmdbMovieSearchResult>> {
         let mut url = format!(
-            "{}/search/movie?api_key={}&include_adult=false&query={}",
+            "{}/search/movie?api_key={}&include_adult={include_adult}&query={}",
             self.base_url,
             self.api_key,
             urlencoding::encode(query)
@@ -145,8 +157,18 @@ impl TmdbScraper {
 
     /// Search TV shows by name (and optional year).
     pub fn search_shows(&self, query: &str, year: Option<i32>) -> TmdbResult<Vec<TmdbShowSearchResult>> {
+        self.search_shows_with_adult(query, year, false)
+    }
+
+    /// Like [`Self::search_shows`] with an explicit `include_adult` flag.
+    pub fn search_shows_with_adult(
+        &self,
+        query: &str,
+        year: Option<i32>,
+        include_adult: bool,
+    ) -> TmdbResult<Vec<TmdbShowSearchResult>> {
         let mut url = format!(
-            "{}/search/tv?api_key={}&include_adult=false&query={}",
+            "{}/search/tv?api_key={}&include_adult={include_adult}&query={}",
             self.base_url,
             self.api_key,
             urlencoding::encode(query)

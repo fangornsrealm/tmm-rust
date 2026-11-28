@@ -15,6 +15,47 @@ use std::collections::HashSet;
 use egui::{Color32, Rounding};
 
 use crate::model::{Category, PanelTab, Row};
+use crate::backend::Library;
+
+/// All user-configurable settings (Options panel).  Persisted as
+/// `settings.json` inside the data directory, so state such as the
+/// "Allow adult metadata (TMDB)" checkbox, source, language and — most
+/// importantly — the list of movie / TV-show folders survives restarts.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Options {
+    pub source: String,
+    pub language: String,
+    pub movie_folders: Vec<String>,
+    pub tv_folders: Vec<String>,
+    pub use_tmdb: bool,
+    pub use_tvdb: bool,
+    pub use_imdb: bool,
+    /// "Allow adult metadata (TMDB)"
+    pub allow_adult: bool,
+    pub dl_artwork: bool,
+    pub dl_subtitles: bool,
+    pub dl_trailers: bool,
+    pub tmdb_api_key: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            source: "tmdb".into(),
+            language: "EN".into(),
+            movie_folders: Vec::new(),
+            tv_folders: Vec::new(),
+            use_tmdb: true,
+            use_tvdb: false,
+            use_imdb: false,
+            allow_adult: false,
+            dl_artwork: true,
+            dl_subtitles: true,
+            dl_trailers: false,
+            tmdb_api_key: String::new(),
+        }
+    }
+}
 
 /// GPU-side icons we rasterise at startup from `assets/png/*.png`.
 /// Each is a `(name, width, height, texture_handle)` tuple; widgets
@@ -288,6 +329,14 @@ fn tab_btn(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
 }
 
 /// Tree row: caret + label + tail. Clicking returns `clicked=true`.
+///
+/// Why this is hand-rolled: egui 0.28 builds a `ui.horizontal` container's
+/// `Response` with `Sense::hover()` only, so `resp.response.clicked()` on the
+/// container is *always* false — that is why the plain label rows used to be
+/// completely click-dead.  We render the labels normally (they are hover-sense
+/// and truncate for free) and then drive a `Sense::click()` interaction over
+/// the whole row rect ourselves.  A hover-sense widget never registers as a
+/// click, so it cannot steal the click from the row rect.
 fn tree_row(
     ui: &mut egui::Ui,
     depth: u32,
@@ -300,42 +349,44 @@ fn tree_row(
     let indent = 8.0 + (depth as f32) * 16.0;
     let line_h = 20.0;
     let row_w = f32::max(ui.available_width() - indent, 40.0);
-    // Allocate the row, then drive a CLICK-sense interaction over the full row.
-    //
-    // egui 0.28 builds `ui.horizontal`'s container response with
-    // `Sense::hover()`, so `resp.response.clicked()` there always returns
-    // false.  We therefore paint the row content (labels use hover sense and
-    // never steal the click), and then call `ui.interact(rect, id,
-    // Sense::click())` ourselves so the whole row is clickable.
-    let (rect, _content) = {
-        let top = ui.cursor().min;
-        let resp = ui.horizontal(|ui| {
-            ui.add_space(indent);
-            if expandable {
-                ui.add(egui::Label::new(egui::RichText::new(if expanded { "▾" } else { "▸" }).color(TEXT_DIM).monospace()));
-            } else {
-                ui.add_space(12.0);
-            }
-            ui.add(egui::Label::new(egui::RichText::new(label).size(if depth == 0 { 12.0 } else { 11.0 })));
-            if !tail.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new(tail).color(TEXT_DIM).size(10.5)));
-            }
-        });
-        let r = egui::Rect::from_min_max(top, top + egui::vec2(row_w, line_h));
-        (r, resp)
-    };
 
+    // Remember where the row starts, render its contents (labels truncate for
+    // free), then capture the union rect and make the full row clickable.
+    let row_top = ui.cursor().min;
+    let content = ui.horizontal(|ui| {
+        ui.add_space(indent);
+        if expandable {
+            ui.add(egui::Label::new(egui::RichText::new(if expanded { "▾" } else { "▸" }).color(TEXT_DIM).monospace()));
+        } else {
+            ui.add_space(12.0);
+        }
+        let mut lab = egui::RichText::new(label).size(if depth == 0 { 12.0 } else { 11.0 }).truncate();
+        if selected {
+            lab = lab.color(TEXT);
+        }
+        ui.add(egui::Label::new(lab));
+        if !tail.is_empty() {
+            let mut tl = egui::RichText::new(tail).color(TEXT_DIM).size(10.5).truncate();
+            ui.add(egui::Label::new(tl));
+        }
+    });
+    let row_rect = egui::Rect::from_min_max(
+        row_top,
+        row_top + egui::vec2(f32::max(row_w, content.rect.width()), line_h),
+    );
+
+    // Selection background + accent bar (painter only, no layout effect).
     if selected {
-        ui.painter().rect_filled(rect, 0.0, ROW_SEL);
+        ui.painter().rect_filled(row_rect, 0.0, ROW_SEL);
         ui.painter().vline(
-            rect.min.x,
-            egui::Rangef::new(f32::from(rect.min.y), f32::from(rect.max.y)),
+            row_rect.min.x,
+            egui::Rangef::new(f32::from(row_rect.min.y), f32::from(row_rect.max.y)),
             egui::Stroke::new(2.0f32, ACCENT),
         );
     }
-    let sense = egui::Sense::click();
-    let click = ui.interact(rect, egui::Id::new("tree_row").with(label).with(depth), sense);
-    click.clicked()
+
+    ui.interact(row_rect, ui.id().with("row").with(depth).with(label), egui::Sense::click())
+        .clicked()
 }
 
 // ── inspector views ────────────────────────────────────────────────────
