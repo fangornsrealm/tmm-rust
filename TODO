@@ -63,56 +63,11 @@ Subtitle providers (search only, needed by tasks):
 5. Tests: canned-response parse tests per provider (offline); one live
    integration test marked `#[ignore]` per provider (needs keys/network).
 
-# 3. rusqlite metadata database with sync (DONE)
 
-For faster startup times and sorted list of items and episodes build a database
-(rusqlite) to store all the metadata in. Wire it with the parser so it deletes
-entries that are no longer in the parsed directories. On startup fill with the
-current content and on refresh update with new entries or delete missing ones.
+Job 4. The available actor / director images are displayed in the artwork tab instead of with the person name on the Cast tab.
 
-## Design (as implemented)
+Job 5. Every Episode of a TvShow or Movie in a MovieSet is clickable in the original code and has it's own set of metadata that is displayed in the detail part of the main window. At least abstract and air date are displayed. If avaiable also special guest actors, the director, Background Fan art, ...
 
-- `rusqlite 0.37` (bundled) added to `crates/storage`; `tmm-storage::database`:
-  - `movies(id, title, sort_title, year, release_date, nfo_path, media_path,
-    scraped_at, json)`;
-  - `tvshows(id, title, sort_title, year, air_date, show_dir, nfo_path,
-    scraped_at, json)` — TV shows use an *air date* (Kodi `<aired>`), not a
-    release date;
-  - `episodes(id, show_id, season, episode, display_season, display_episode,
-    title, media_path, nfo_path, json)` — deterministic id
-    `<show>:s{n}e{n}`, replaced on show upsert;
-  - `media_files(id, path, kind, parent_id, json)`;
-  - `movie_sets(id, name, sort_name, tmdb_id, plot, json)`;
-  - `schema_version` via the `user_version` pragma with real migrations
-    (v1 base → v2 `scraped_at` → v3 `air_date`), exercised by the
-    `v1_database_migrates_to_v2` test;
-  - indexes on (title), (show_id, season, episode) for the sorted lists.
-- Full entity JSON stored in `json` BLOB (serde_json) so **no field is ever
-  lost** — proven by the `fully_populated_*_roundtrips_losslessly` tests,
-  which assert a maximally-populated entity survives the round trip
-  field-for-field; the columns power fast sorted queries + the overview list.
-- `scraped_at` (RFC-3339, v2) stamps when metadata was last scraped so
-  scraped data is never fetched again; plain upserts preserve it
-  (`COALESCE`), `upsert_*_scraped()` sets it.
-- API: `Database::open(path)` / `in_memory()`, `upsert_movie(_scraped)/
-  tvshow(_scraped)/episode/media_file/movie_set`, `list_movies(_by query)` /
-  `list_tvshows` / `list_episodes_by(show, season)` / `load_*`,
-  `sync_movies` / `sync_tvshows(present, present_paths) -> (upserted, removed)`
-  which deletes rows whose nfo/media path is not in the scanned set (the
-  "delete entries no longer in the parsed directories" requirement; rows with
-  no recorded paths are kept so sample data is never dropped).
-- Wiring (`crates/app/src/backend.rs` + `main.rs`):
-  - startup: `load_from_db()` reads the sorted lists straight from SQLite
-    (fast path, no re-parsing); DB missing/empty → scan dirs with
-    tmm-parsers and `sync_database()` fills the DB;
-  - refresh (movies / TV): rescan, `sync_database()` with a per-category
-    `DbSyncScope` (a "Refresh movies" run never touches TV rows), upserts new
-    + deletes missing, then `rebuild_rows()` reloads from the DB;
-  - JSON-file store kept as fallback (`load_from_db` backfills media files
-    from it; `save_to_storage` still writes it).
-- Tests (17 in `crates/storage`, all in-memory/file, offline): round-trips,
-  sorted + filtered queries, episode ordering, stale-row deletion (movies and
-  shows incl. their episodes), lossless full-entity round trips, air-date
-  column, migration v1→v2, and the file-DB startup/refresh/delete cycle.
-- Acceptance: `cargo build` + `cargo test` green; app startup with a
-  prebuilt DB skips re-parsing (startup uses `load_from_db`).
+Job 6. Compare with the original JAVA code in reference_src/tinyMediaManager how to link the available movies and scrape for MovieSets containing them and implement them.
+
+Job 7. The Search Window is editable, but neither pressing enter in the text box nor clicking the search button triggers a Search with the selected scraper and language. Also it does not search an unassigned movie with missing Artwork, NFO, release date, director, actors, ... All it was is the mediainfo data. Implement that that is not sufficient not to start a search. And implement the proper actions when the user is done editing and wants to search.
