@@ -807,6 +807,7 @@ pub fn movie_to_row(m: &Movie, files: &HashMap<Uuid, MediaFile>) -> Row {
                 r.media_files.push(LAFMediaFile {
                     filename: f.filename.clone(),
                     mtype: "Subtitle".into(),
+                    path: f.path.clone(),
                     size_kib: f.filesize as f64 / 1024.0,
                     video_codec: "-".into(),
                     audio_codec: "-".into(),
@@ -819,6 +820,7 @@ pub fn movie_to_row(m: &Movie, files: &HashMap<Uuid, MediaFile>) -> Row {
                 r.media_files.push(LAFMediaFile {
                     filename: f.filename.clone(),
                     mtype: format!("{:?}", f.r#type).trim_matches('"').to_string(),
+                    path: f.path.clone(),
                     size_kib: f.filesize as f64 / 1024.0,
                     video_codec: if f.video_codec.is_empty() { "-".into() } else { f.video_codec.clone() },
                     audio_codec: f.audio_streams.first().map(|a| a.codec.clone()).unwrap_or_else(|| "-".into()),
@@ -901,6 +903,7 @@ pub fn show_to_row(s: &TvShow, files: &HashMap<Uuid, MediaFile>) -> Row {
             r.media_files.push(LAFMediaFile {
                 filename: f.filename.clone(),
                 mtype: "Video".into(),
+                path: f.path.clone(),
                 size_kib: f.filesize as f64 / 1024.0,
                 video_codec: f.video_codec.clone(),
                 audio_codec: f.audio_streams.first().map(|a| a.codec.clone()).unwrap_or_default(),
@@ -948,6 +951,7 @@ pub fn core_file_to_laf(f: &CoreMediaFile) -> LAFMediaFile {
     LAFMediaFile {
         filename: f.file_name.clone(),
         mtype: f.file_type.clone(),
+        path: f.path.clone(),
         size_kib: f.file_size as f64 / 1024.0,
         video_codec: f.video_codec.clone().unwrap_or_else(|| "-".into()),
         audio_codec: f.audio_codec.clone().unwrap_or_else(|| "-".into()),
@@ -967,6 +971,12 @@ pub fn core_file_to_laf(f: &CoreMediaFile) -> LAFMediaFile {
 /// A core `Movie` → LAF Row (the real display path).
 pub fn core_movie_to_row(m: &Movie, files: &HashMap<Uuid, CoreMediaFile>) -> Row {
     let mut r = Row::default_for(Category::Movies, &m.title, uuid_to_u64(&m.id));
+    r.uuid = m.id.to_string();
+    r.file_path = m
+        .file_path
+        .clone()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     r.sort_title = m.sort_title.clone();
     r.year = m.year;
     r.runtime = m
@@ -1027,9 +1037,95 @@ pub fn core_movie_to_row(m: &Movie, files: &HashMap<Uuid, CoreMediaFile>) -> Row
     r
 }
 
+use crate::model::FlagState;
+
+/// Per-episode availability flags, as shown on the right of each video row
+/// in the episode list: NFO file, artwork next to the video, a separate
+/// subtitle file, and an audio stream inside the container.
+///
+/// Each field is `Present` / `Missing` / `Unknown` so the UI can render a
+/// green check, a red cross, or an empty field (per the reference UI).
+fn episode_flags(
+    media_files: &[Uuid],
+    files: &HashMap<Uuid, CoreMediaFile>,
+) -> crate::model::MediaFlags {
+    let f = media_files.iter().find_map(|fid| files.get(fid));
+    let Some(f) = f else {
+        return crate::model::MediaFlags::default();
+    };
+    let nfo_state = FlagState::if_present(
+        std::path::Path::new(&f.file_path)
+            .with_extension("nfo")
+            .is_file(),
+    );
+    let artwork_state = FlagState::if_present(
+        std::path::Path::new(&f.file_path)
+            .parent()
+            .map(|dir| {
+                ARTWORK_TYPES
+                    .iter()
+                    .map(|(suffix, _)| dir.join(suffix))
+                    .any(|p| p.is_file())
+            })
+            .unwrap_or(false),
+    );
+    // Separate subtitle: either recorded in the stored record, or a sibling
+    // file with a common subtitle extension (e.g. `name.en.srt` or `name.srt`).
+    let subs_exts = ["srt", "ass", "ssa", "sub", "vtt"];
+    let sibling_subs = std::path::Path::new(&f.file_path)
+        .parent()
+        .and_then(|d| d.read_dir().ok())
+        .and_then(|rd| {
+            let stem = std::path::Path::new(&f.file_path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_lowercase())?;
+            rd.flatten()
+                .find(|e| {
+                    let n = e.file_name().to_string_lossy().to_lowercase();
+                    subs_exts.iter().any(|ext| n.ends_with(ext))
+                        && n.contains(&stem)
+                })
+                .map(|_| true)
+        })
+        .unwrap_or(false);
+    let subtitles_state = FlagState::if_present(
+        !f.subtitle_languages.is_empty() || sibling_subs,
+    );
+    // Audio: the stored record knows the codec when mediainfo was run on
+    // scan; otherwise unknown (we do not shell out per-episode at display
+    // time — that would be thousands of process spawns for a big library).
+    let audio_state = match f.audio_codec {
+        Some(_) => FlagState::Present,
+        None => FlagState::Unknown,
+    };
+    crate::model::MediaFlags {
+        nfo: nfo_state,
+        artwork: artwork_state,
+        subtitles: subtitles_state,
+        audio: audio_state,
+    }
+}
+
 /// A core `TvShow` → LAF Row, with seasons/episodes filled for the tree UI.
 pub fn core_show_to_row(s: &TvShow, files: &HashMap<Uuid, CoreMediaFile>) -> Row {
     let mut r = Row::default_for(Category::TvShows, &s.title, uuid_to_u64(&s.id));
+    r.uuid = s.id.to_string();
+    // The TV-show dialog shows the show's folder (parent of the first episode
+    // video) rather than a single video file.
+    r.file_path = match s.file_path.as_ref() {
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => s
+            .episodes
+            .iter()
+            .find_map(|e| e.media_files.first())
+            .and_then(|fid| files.get(fid))
+            .and_then(|f| {
+                std::path::Path::new(&f.file_path)
+                    .parent()
+                    .map(|d| d.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default(),
+    };
     r.sort_title = s.sort_title.clone();
     r.year = s.year;
     r.show_status = if s.play_count == 0 { "Continuing".into() } else { "Ended".into() };
@@ -1077,10 +1173,8 @@ pub fn core_show_to_row(s: &TvShow, files: &HashMap<Uuid, CoreMediaFile>) -> Row
             .iter()
             .filter(|e| e.season_number == season.season_number)
             .map(|e| {
-                let runtime = e
-                    .media_files
-                    .iter()
-                    .find_map(|fid| files.get(fid))
+                let f = e.media_files.iter().find_map(|fid| files.get(fid));
+                let runtime = f
                     .and_then(|f| f.duration.map(|d| format!("{} min", d / 60)))
                     .unwrap_or_else(|| "-".into());
                 crate::model::Episode {
@@ -1088,6 +1182,7 @@ pub fn core_show_to_row(s: &TvShow, files: &HashMap<Uuid, CoreMediaFile>) -> Row
                     title: e.title.clone(),
                     runtime,
                     watched: false,
+                    flags: episode_flags(&e.media_files, files),
                 }
             })
             .collect();
@@ -1246,6 +1341,190 @@ pub fn run_tmdb_scraping(query: &str) -> String {
         ),
         Err(e) => format!("TMDB search parser error: {e}"),
     }
+}
+
+/// Result of a search/identification query.
+pub struct SearchOutcome {
+    pub hits: Vec<crate::model::SearchHit>,
+    /// Human-readable error when the search couldn't run (no key, offline…).
+    pub error: Option<String>,
+}
+
+/// Run a real TMDB search for the given media type and return normalized
+/// `SearchHit`s. Handles a missing API key and offline/network failures by
+/// returning `error` so the dialog can show a friendly message instead of
+/// pretending there are no matches.
+pub fn run_search(
+    category: crate::model::Category,
+    query: &str,
+    api_key: &str,
+    language: Option<&str>,
+) -> SearchOutcome {
+    use tmm_scraper::tmdb::TmdbScraper;
+
+    let year: Option<i32> = None;
+    let scraper = TmdbScraper::new(api_key.to_string());
+    // Build an absolute TMDB poster URL without borrowing `scraper` (the base
+    // URL is fixed), so the closures below don't hold a ref across the match.
+    let poster_url_of = |path: &str| -> String {
+        let clean = path.trim_start_matches('/');
+        if clean.is_empty() {
+            String::new()
+        } else {
+            format!("https://image.tmdb.org/t/p/w500/{clean}")
+        }
+    };
+
+    let to_hit = |r: tmm_scraper::tmdb::TmdbMovieSearchResult| {
+        let year_v = r.year().unwrap_or(0);
+        let poster_url = poster_url_of(&r.poster_path);
+        crate::model::SearchHit {
+            id: r.tmdb_id,
+            title: r.title,
+            year: year_v,
+            vote: r.vote_average,
+            votes: r.vote_count,
+            overview: r.overview,
+            poster_url,
+        }
+    };
+    let to_hit_show = |r: tmm_scraper::tmdb::TmdbShowSearchResult| {
+        let year_v = r.year().unwrap_or(0);
+        let poster_url = poster_url_of(&r.poster_path);
+        crate::model::SearchHit {
+            id: r.tmdb_id,
+            title: r.title,
+            year: year_v,
+            vote: r.vote_average,
+            votes: r.vote_count,
+            overview: r.overview,
+            poster_url,
+        }
+    };
+
+    match category {
+        crate::model::Category::Movies => match scraper.search_movies_with_adult_language(query, year, false, language) {
+            Ok(results) => SearchOutcome {
+                hits: results.into_iter().map(to_hit).collect(),
+                error: None,
+            },
+            Err(e) => SearchOutcome {
+                hits: Vec::new(),
+                error: Some(search_error(&e.to_string(), api_key)),
+            },
+        },
+        crate::model::Category::TvShows => match scraper.search_shows_with_adult_language(query, year, false, language) {
+            Ok(results) => SearchOutcome {
+                hits: results.into_iter().map(to_hit_show).collect(),
+                error: None,
+            },
+            Err(e) => SearchOutcome {
+                hits: Vec::new(),
+                error: Some(search_error(&e.to_string(), api_key)),
+            },
+        },
+        // Movie sets: no dedicated TMDB search in this build — fall back to a
+        // movie search on the set name (good enough for a first pass).
+        crate::model::Category::MovieSets => match scraper.search_movies_with_adult_language(query, year, false, language) {
+            Ok(results) => SearchOutcome {
+                hits: results.into_iter().map(to_hit).collect(),
+                error: None,
+            },
+            Err(e) => SearchOutcome {
+                hits: Vec::new(),
+                error: Some(search_error(&e.to_string(), api_key)),
+            },
+        },
+    }
+}
+
+/// Apply a confirmed search/identification match (`hit`) to the entity with
+/// the given `entity_uuid` in the storage dir, and persist it.
+///
+/// For Movies/TV-shows this sets the TMDB id, the title (as a fallback if
+/// the local record is empty), the plot and the year when the match
+/// provides them.
+pub fn confirm_match(
+    category: crate::model::Category,
+    entity_uuid: &str,
+    hit: &crate::model::SearchHit,
+    storage_dir: &std::path::Path,
+) -> String {
+    let Ok(uuid) = uuid::Uuid::parse_str(entity_uuid) else {
+        return format!("Could not parse entity id: {entity_uuid}");
+    };
+    match category {
+        crate::model::Category::Movies => {
+            let Ok(store) = tmm_storage::movie_store::MovieStore::new(storage_dir) else {
+                return "Could not open movie store.".into();
+            };
+            let Ok(Some(mut m)) = store.load_movie(&uuid) else {
+                return "Entity not found in storage.".into();
+            };
+            m.ids.tmdb_id = Some(hit.id);
+            if m.plot.is_none() && !hit.overview.is_empty() {
+                m.plot = Some(hit.overview.clone());
+            }
+            if m.year.is_none() && hit.year > 0 {
+                m.year = Some(hit.year);
+            }
+            if m.title.is_empty() {
+                m.title = hit.title.clone();
+                m.sort_title = hit.title.clone();
+            }
+            m.touch();
+            match store.save_movie(&m) {
+                Ok(()) => format!("Confirmed {} → TMDB {}", m.title, hit.id),
+                Err(e) => format!("Save failed: {e}"),
+            }
+        }
+        crate::model::Category::TvShows => {
+            let Ok(store) = tmm_storage::tvshow_store::TvShowStore::new(storage_dir) else {
+                return "Could not open TV-show store.".into();
+            };
+            let Ok(Some(mut s)) = store.load_tvshow(&uuid) else {
+                return "Entity not found in storage.".into();
+            };
+            s.ids.tmdb_id = Some(hit.id);
+            if s.plot.is_none() && !hit.overview.is_empty() {
+                s.plot = Some(hit.overview.clone());
+            }
+            if s.year.is_none() && hit.year > 0 {
+                s.year = Some(hit.year);
+            }
+            if s.title.is_empty() {
+                s.title = hit.title.clone();
+                s.sort_title = hit.title.clone();
+            }
+            s.last_modified = chrono::Utc::now();
+            match store.save_tvshow(&s) {
+                Ok(()) => format!("Confirmed {} → TMDB {}", s.title, hit.id),
+                Err(e) => format!("Save failed: {e}"),
+            }
+        }
+        crate::model::Category::MovieSets => {
+            // No dedicated set-confirmation flow in a first pass — just report.
+            format!("Set confirmation not yet implemented (would assign TMDB {})", hit.id)
+        }
+    }
+}
+
+/// Turn a scraper error string into a friendly, actionable message.
+fn search_error(msg: &str, api_key: &str) -> String {
+    if api_key.trim().is_empty() {
+        return "No TMDB API key configured. Add one in Options → Download, or set a key to search online.".to_string();
+    }
+    if msg.contains("error sending request")
+        || msg.contains("dns")
+        || msg.contains("timed out")
+        || msg.contains("resolve")
+    {
+        return "Could not reach TMDB (offline or network error). Try again when online.".to_string();
+    }
+    if msg.contains("401") || msg.contains("unauthorized") || msg.contains("invalid api key") {
+        return "TMDB rejected the API key (401). Check Options → Download.".to_string();
+    }
+    format!("Search failed: {msg}")
 }
 
 /// Result of loading the example library.

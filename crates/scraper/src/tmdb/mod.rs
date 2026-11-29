@@ -97,6 +97,19 @@ impl TmdbScraper {
         year: Option<i32>,
         include_adult: bool,
     ) -> TmdbResult<Vec<TmdbMovieSearchResult>> {
+        self.search_movies_with_adult_language(query, year, include_adult, None)
+    }
+
+    /// Like [`Self::search_movies_with_adult`] with an explicit TMDB
+    /// `language` filter (e.g. `"en"`, `"de"`), as chosen in the Search
+    /// & Identify dialog.
+    pub fn search_movies_with_adult_language(
+        &self,
+        query: &str,
+        year: Option<i32>,
+        include_adult: bool,
+        language: Option<&str>,
+    ) -> TmdbResult<Vec<TmdbMovieSearchResult>> {
         let mut url = format!(
             "{}/search/movie?api_key={}&include_adult={include_adult}&query={}",
             self.base_url,
@@ -105,6 +118,9 @@ impl TmdbScraper {
         );
         if let Some(y) = year {
             url.push_str(&format!("&year={y}"));
+        }
+        if let Some(l) = language.map(str::trim).filter(|l| !l.is_empty()) {
+            url.push_str(&format!("&language={}", urlencoding::encode(l)));
         }
         let json = reqwest::blocking::get(&url)
             .map_err(TmdbError::Http)?
@@ -167,6 +183,18 @@ impl TmdbScraper {
         year: Option<i32>,
         include_adult: bool,
     ) -> TmdbResult<Vec<TmdbShowSearchResult>> {
+        self.search_shows_with_adult_language(query, year, include_adult, None)
+    }
+
+    /// Like [`Self::search_shows_with_adult`] with an explicit TMDB `language`
+    /// filter (e.g. `"en"`, `"de"`), as chosen in the Search & Identify dialog.
+    pub fn search_shows_with_adult_language(
+        &self,
+        query: &str,
+        year: Option<i32>,
+        include_adult: bool,
+        language: Option<&str>,
+    ) -> TmdbResult<Vec<TmdbShowSearchResult>> {
         let mut url = format!(
             "{}/search/tv?api_key={}&include_adult={include_adult}&query={}",
             self.base_url,
@@ -175,6 +203,9 @@ impl TmdbScraper {
         );
         if let Some(y) = year {
             url.push_str(&format!("&first_air_date_year={y}"));
+        }
+        if let Some(l) = language.map(str::trim).filter(|l| !l.is_empty()) {
+            url.push_str(&format!("&language={}", urlencoding::encode(l)));
         }
         let json = reqwest::blocking::get(&url)
             .map_err(TmdbError::Http)?

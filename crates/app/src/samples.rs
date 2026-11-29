@@ -116,6 +116,7 @@ fn season(number: u32, year: Option<i32>, n_eps: u32) -> Season {
                 title: format!("E{:02} {}", e, base_titles[((e - 1) as usize) % base_titles.len()]),
                 runtime: format!("42 m {}", (e * 3) % 12) + " s",
                 watched: (e % 3 == 0),
+                flags: Default::default(),
             })
             .collect(),
     }

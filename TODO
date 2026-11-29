@@ -1,14 +1,8 @@
 
 # Todo
 
-In Options panel the following problems exist:
+Compare the current implementation of the parsers with the original JAVA code in reference_src/tinyMediaManager and check that everything is parsed in the same way and every parsed result is stored in the internal data.
 
-- The "Allow adult metadata (TMDB)" does not store it's state
-- Optimally both Movie library and TvShow libraries should be a list where the user can add multiple directories that will all be searched with the movies and tvshows parser respectively.
-- The Folder list for movies and TvShows needs to be stored somewhere.
+Build Scrapers for all the sites that we have original JAVA code in reference_src/tinyMediaManager and integrate them into the UI.
 
-The Main window list of TvShows / MovieSets does react to clicks to open the sub-lists of TvShows->Seasons->Episodes or MovieSets->Movies.
-
-The update sources button -> Refresh movies does start a scan for media files. And it finds the media files. But the parser result does not get stored. Connect the parser output to the permanent storage for the internal database. Then display the real contents of the configures libraries in the main window and the details for the first / selected movie in the list on in the details panel.
-
-The Search & Scrape button operations should have entries for "Selected <something>" that allows multiple selections. The same is valid for Rename & Cleanup operations.
+For faster startup times and sorted list of items and episodes build a database (rusqlite) to store all the metadata in. Wire it with the parser so it deletes entries that are no longer in the parsed directories. On startup fill with the current content and on refresh update with new entries or delete missing ones.

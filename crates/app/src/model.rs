@@ -64,6 +64,8 @@ pub struct CrewMember {
 pub struct MediaFile {
     pub filename: String,
     pub mtype: String, // NFO, Poster, Fanart, Video, Audio, Subtitle
+    /// Absolute path of the file on disk (empty for in-memory samples).
+    pub path: String,
     pub size_kib: f64,
     pub video_codec: String,
     pub audio_codec: String,
@@ -89,12 +91,69 @@ pub struct Artwork {
     pub path: String,
 }
 
+/// One indicator cell: green check (present), red cross (missing), empty
+/// field (unknown — no data recorded about it).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FlagState {
+    Present,
+    Missing,
+    Unknown,
+}
+
+impl FlagState {
+    /// `true` = green check, `false` = red cross, `None` = empty field.
+    pub fn as_option(self) -> Option<bool> {
+        match self {
+            FlagState::Present => Some(true),
+            FlagState::Missing => Some(false),
+            FlagState::Unknown => None,
+        }
+    }
+
+    /// Convenience: `Present` or `Missing` from a known boolean.
+    pub fn if_present(have: bool) -> Self {
+        if have {
+            FlagState::Present
+        } else {
+            FlagState::Missing
+        }
+    }
+}
+
+/// Per-media-file presence flags, shown on the right of each row in the
+/// episode list (per the reference UI): a green check when the file is
+/// available, a red cross when it is not, an empty field when unknown.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MediaFlags {
+    /// NFO file for this video (e.g. `<video>.nfo`).
+    pub nfo: FlagState,
+    /// Artwork next to the video (poster / fanart / …).
+    pub artwork: FlagState,
+    /// Separate subtitle stream or external subtitle file.
+    pub subtitles: FlagState,
+    /// Audio stream inside the container.
+    pub audio: FlagState,
+}
+
+impl Default for MediaFlags {
+    fn default() -> Self {
+        Self {
+            nfo: FlagState::Unknown,
+            artwork: FlagState::Unknown,
+            subtitles: FlagState::Unknown,
+            audio: FlagState::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Episode {
     pub number: u32,
     pub title: String,
     pub runtime: String,
     pub watched: bool,
+    /// NFO / artwork / subtitle / audio availability of the episode video.
+    pub flags: MediaFlags,
 }
 
 #[derive(Clone, PartialEq)]
@@ -109,6 +168,12 @@ pub struct Season {
 #[derive(Clone)]
 pub struct Row {
     pub id: u64,
+    /// The core entity's UUID (hex string, empty for in-memory samples).
+    /// Used to persist a confirmed search match back to storage.
+    pub uuid: String,
+    /// Absolute path of the primary media file / show folder (shown at the
+    /// top of the Search & Identify dialog).
+    pub file_path: String,
     pub category: Category,
     pub title: String,
     pub sort_title: String,
@@ -140,6 +205,8 @@ impl Row {
     pub fn default_for(category: Category, title: &str, id: u64) -> Row {
         Row {
             id,
+            uuid: String::new(),
+            file_path: String::new(),
             category,
             title: title.to_owned(),
             sort_title: title.to_owned(),
@@ -181,4 +248,24 @@ pub struct Rating {
     pub value: f32,
     pub votes: Option<u32>,
     pub user: bool,
+}
+
+/// One result from a search/identification query (TMDB, TVDB, …). Shown in
+/// the Search & Identify dialog's middle list; the selected one gets its
+/// poster, title and overview rendered on the right.
+#[derive(Clone, PartialEq)]
+pub struct SearchHit {
+    /// Provider id (e.g. the TMDB numeric id).
+    pub id: i64,
+    pub title: String,
+    /// First-air / release year (0 if unknown).
+    pub year: i32,
+    /// Vote average 0..10 from the provider (0 if unknown).
+    pub vote: f32,
+    /// Number of votes (0 if unknown).
+    pub votes: u32,
+    /// Short description shown in the preview pane.
+    pub overview: String,
+    /// Absolute URL of a poster image (may be empty).
+    pub poster_url: String,
 }

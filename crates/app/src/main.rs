@@ -43,6 +43,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut screenshot: Option<PathBuf> = None;
     let mut load_example: Option<PathBuf> = None;
+    let mut preset: Option<String> = None;
     let mut storage_dir = PathBuf::from(std::env::var("TMM_STORAGE_DIR").unwrap_or_else(|_| "tmm_storage".to_string()));
 
     let mut i = 1;
@@ -64,6 +65,15 @@ fn main() {
                     continue;
                 }
                 eprintln!("--load-example requires a library.json path");
+                std::process::exit(2);
+            }
+            "--preset" => {
+                if i + 1 < args.len() {
+                    preset = Some(args[i + 1].clone());
+                    i += 2;
+                    continue;
+                }
+                eprintln!("--preset requires a name (search | search_multi | tvtree)");
                 std::process::exit(2);
             }
             "--storage-dir" => {
@@ -150,6 +160,9 @@ fn main() {
     };
 
     let creator = Box::new(move |cc: &eframe::CreationContext<'_>| {
+        // Enable remote (http/https) and local (file://) image loading so
+        // the Search & Identify dialog can show TMDB posters.
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         app::install_visuals(&cc.egui_ctx);
         // Load SVG-icons → PNG → GPU textures once; keep the handles on the
         // App so every widget can reference them by name.
@@ -161,6 +174,7 @@ fn main() {
             state: start,
             screenshot,
             armed: false,
+            preset: preset.clone(),
         }) as Box<dyn eframe::App>)
     });
 
@@ -174,10 +188,81 @@ struct TmmRunner {
     state: app::App,
     screenshot: Option<PathBuf>,
     armed: bool,
+    /// One-shot UI preset applied on the first frame (e.g. "search" opens
+    /// the Search & Identify dialog on the selected entry; "tvtree" expands
+    /// the first TV show). Useful for QA screenshots; ignored otherwise.
+    preset: Option<String>,
 }
 
 impl eframe::App for TmmRunner {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // One-shot preset (driven by `--preset`).
+        if let Some(p) = self.preset.take() {
+            match p.as_str() {
+                "search" => {
+                    // Select the first entry of the current category and open
+                    // the Search & Identify dialog on it.
+                    if let Some(first) = self
+                        .state
+                        .rows
+                        .iter()
+                        .find(|r| r.category == self.state.category)
+                    {
+                        let id = first.id;
+                        self.state.selected = id;
+                        self.state.multi.clear();
+                        self.state.multi.insert(id);
+                    }
+                    self.state.open_search();
+                }
+                "search_multi" => {
+                    // Select the first two entries of the current category so
+                    // the dialog's multi-entry (Back / Next / OK) flow shows.
+                    let ids: Vec<u64> = self
+                        .state
+                        .rows
+                        .iter()
+                        .filter(|r| r.category == self.state.category)
+                        .take(2)
+                        .map(|r| r.id)
+                        .collect();
+                    if let Some(first) = ids.first().copied() {
+                        self.state.selected = first;
+                        self.state.multi.clear();
+                        for id in &ids {
+                            self.state.multi.insert(*id);
+                        }
+                    }
+                    self.state.open_search();
+                }
+                "tvtree" => {
+                    // Switch to TV shows and expand the first show's first
+                    // season so the per-episode indicator columns are visible.
+                    use app::{Node};
+                    use model::Category;
+                    self.state.category = Category::TvShows;
+                    if let Some(show) = self
+                        .state
+                        .rows
+                        .iter()
+                        .find(|r| r.category == Category::TvShows)
+                    {
+                        let show_id = show.id;
+                        self.state.selected = show_id;
+                        self.state.expanded.insert(Node::Show(show_id));
+                        if let Some(season) = show.seasons.first() {
+                            self.state
+                                .expanded
+                                .insert(Node::Season(show_id, season.number));
+                        }
+                    }
+                }
+                other => {
+                    eprintln!("unknown --preset '{other}' (use 'search' or 'tvtree')");
+                }
+            }
+        }
+
         // Build the LAF.
         app::ui(ctx, &mut self.state);
 

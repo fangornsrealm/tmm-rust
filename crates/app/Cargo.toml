@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 eframe = { version = "0.28" }
 egui = "0.28"
+egui_extras = { version = "0.28", features = ["image", "http", "file"] }
 egui_glow = "0.28"
 epaint = "0.28"
 image = { version = "0.25", default-features = false, features = ["png"] }

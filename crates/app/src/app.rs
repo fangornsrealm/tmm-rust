@@ -243,10 +243,38 @@ pub struct App {
     pub opt_subtitles: bool,
     pub opt_trailers: bool,
     pub opt_adult: bool,
+    /// TMDB API key (from Options). Passed to the real scraper on search.
+    pub opt_tmdb_key: String,
     pub add_open: bool,
     pub add_title: String,
     pub add_year: String,
     pub del_open: bool,
+
+    // ── Search & Identify dialog ──────────────────────────────────────
+    pub search_open: bool,
+    /// Entities to identify, in order (their Row ids). The dialog steps
+    /// through them with Next/Back when there is more than one.
+    pub search_queue: Vec<u64>,
+    /// Index into `search_queue` of the item currently being searched.
+    pub search_index: usize,
+    /// The query being searched (prefilled from the entry's title).
+    pub search_query: String,
+    pub search_scraper: String,
+    pub search_language: String,
+    /// Live results for the current item.
+    pub search_hits: Vec<crate::model::SearchHit>,
+    /// The result currently selected in the list.
+    pub search_selected: Option<usize>,
+    /// Error text from the last search (no key / offline / …).
+    pub search_error: Option<String>,
+    /// True while a search request is in flight (kept for the status text).
+    pub search_busy: bool,
+    /// Whether the dialog should force a search on the next frame.
+    pub search_auto: bool,
+    /// Which queue entries have a confirmed match, keyed by the queue
+    /// entry's Row id. Used by the Back button to restore the previously
+    /// confirmed hit, and by the footer to render the "confirmed" state.
+    pub search_confirmed: std::collections::HashMap<u64, usize>,
 }
 
 impl App {
@@ -284,10 +312,23 @@ impl App {
             opt_subtitles: true,
             opt_trailers: false,
             opt_adult: false,
+            opt_tmdb_key: String::new(),
             add_open: false,
             add_title: String::new(),
             add_year: String::new(),
             del_open: false,
+            search_open: false,
+            search_queue: Vec::new(),
+            search_index: 0,
+            search_query: String::new(),
+            search_scraper: "themoviedb.org".into(),
+            search_language: "en".into(),
+            search_hits: Vec::new(),
+            search_selected: None,
+            search_error: None,
+            search_busy: false,
+            search_auto: false,
+            search_confirmed: std::collections::HashMap::new(),
         }
     }
 
@@ -310,6 +351,156 @@ impl App {
             .map(|r| r.media_files.iter().map(|f| f.size_kib).sum::<f64>())
             .unwrap_or(0.0)
     }
+
+    /// The entry currently being searched (from the queue at `search_index`).
+    pub fn search_current_row(&self) -> Option<&Row> {
+        let id = self.search_queue.get(self.search_index)?;
+        self.rows.iter().find(|r| r.id == *id)
+    }
+
+    /// Open the Search & Identify dialog for the current selection
+    /// (multiple rows → Next/Back flow; one row → single OK/Cancel).
+    pub fn open_search(&mut self) {
+        let ids: Vec<u64> = {
+            let mut v: Vec<u64> = self.multi.iter().copied().collect();
+            if v.is_empty() {
+                if let Some(r) = self.selected_row() {
+                    v.push(r.id);
+                }
+            }
+            // Keep only rows of the active category, and preserve a stable
+            // display order (by position in `rows`).
+            v.sort_by_key(|id| self.rows.iter().position(|r| r.id == *id).unwrap_or(usize::MAX));
+            v
+        };
+        if ids.is_empty() {
+            self.status = "Search & Identify: nothing selected in this category.".into();
+            return;
+        }
+        self.search_queue = ids;
+        self.search_index = 0;
+        self.search_selected = None;
+        self.search_error = None;
+        self.search_confirmed.clear();
+        self.load_search_item();
+        self.search_auto = true; // fire the initial search on first frame
+        self.search_open = true;
+        self.status = "Search & Identify: search started.".into();
+    }
+
+    /// Populate the query + results for the entry at `search_index` and
+    /// (re)run the real TMDB search.
+    pub fn load_search_item(&mut self) {
+        let Some(row) = self.search_current_row().cloned() else {
+            self.search_hits.clear();
+            return;
+        };
+        // Prefill the query with the entry's title, falling back to the file
+        // name (directory/file name, per the reference behaviour).
+        if !row.title.is_empty() {
+            self.search_query = row.title.clone();
+        } else if let Some(base) = row.file_path.rsplit('/').next().or(row.file_path.rsplit('\\').next()) {
+            self.search_query = base.to_string();
+        } else {
+            self.search_query.clear();
+        }
+        self.search_hits.clear();
+        self.search_selected = None;
+        self.search_error = None;
+        self.run_search_now();
+        // If this entry was already confirmed (Back navigation), re-select
+        // the confirmed hit so the preview shows the stored match.
+        if let Some(&ci) = self.search_confirmed.get(&row.id) {
+            if let Some(h) = self.search_hits.get(ci) {
+                if let Some(pos) = self.search_hits.iter().position(|x| x.id == h.id && x.title == h.title) {
+                    self.search_selected = Some(pos);
+                }
+            }
+        }
+    }
+
+    /// Run the real TMDB search for the current item, in the background-safe
+    /// (synchronous) style used elsewhere in this app.
+    pub fn run_search_now(&mut self) {
+        let category = self.search_current_row().map(|r| r.category).unwrap_or(self.category);
+        let q = self.search_query.trim();
+        if q.is_empty() {
+            self.search_hits.clear();
+            self.search_error = Some("Enter a title to search for.".into());
+            return;
+        }
+        let key = self.opt_tmdb_key.trim().to_string();
+        let lang = self.search_language.trim();
+        let lang = if lang.is_empty() { None } else { Some(lang) };
+        let outcome = crate::backend::run_search(category, q, &key, lang);
+        self.search_hits = outcome.hits;
+        self.search_error = outcome.error;
+        self.search_selected = if self.search_hits.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        self.status = match self.search_error.as_deref() {
+            Some(e) => format!("Search & Identify: {e}"),
+            None => format!("Search & Identify: {} match(es) for '{}'", self.search_hits.len(), q),
+        };
+    }
+
+    /// Advance to the next entry in the queue (after confirming the current one).
+    pub fn search_next(&mut self) {
+        if self.search_index + 1 < self.search_queue.len() {
+            self.search_index += 1;
+            self.load_search_item();
+        }
+    }
+
+    /// Go back to the previous entry in the queue (reverts to that entry,
+    /// restoring its previously confirmed match if there was one).
+    pub fn search_back(&mut self) {
+        if self.search_index > 0 {
+            self.search_index -= 1;
+            self.load_search_item();
+        }
+    }
+
+    /// Confirm the currently selected hit for the entry being searched:
+    /// persist it to storage, reflect it on the in-memory row, and record the
+    /// confirmation so Back/Next navigation can restore it. Returns a status
+    /// message for the caller to display.
+    pub fn confirm_search_current(&mut self) -> String {
+        let Some(i) = self.search_selected else {
+            return "Select a result to confirm.".into();
+        };
+        let Some(h) = self.search_hits.get(i).cloned() else {
+            return "No result selected.".into();
+        };
+        let (uuid, cat, rid) = match self.search_current_row() {
+            Some(r) => (r.uuid.clone(), r.category, r.id),
+            None => (String::new(), self.category, 0),
+        };
+        let sd = self.storage_dir.clone();
+        let msg = crate::backend::confirm_match(cat, &uuid, &h, &sd);
+        // Remember the confirmed hit for this entry so Back can restore it.
+        self.search_confirmed.insert(rid, i);
+        // Reflect the confirmed match in the in-memory row immediately (the
+        // storage record was already saved).
+        if let Some(r) = self.rows.iter_mut().find(|r| r.uuid == uuid) {
+            let id_str = h.id.to_string();
+            if !r.external_id.contains(&id_str) {
+                r.external_id = format!("TMDB {}", h.id);
+            }
+            if r.plot.is_empty() && !h.overview.is_empty() {
+                r.plot = h.overview.clone();
+            }
+            if r.year.is_none() && h.year > 0 {
+                r.year = Some(h.year);
+            }
+            if r.title.is_empty() {
+                r.title = h.title.clone();
+            }
+        }
+        msg
+    }
 }
 
 // ── small helpers ──────────────────────────────────────────────────────
@@ -324,15 +515,14 @@ fn pair(ui: &mut egui::Ui, label: &str, value: &str) {
     });
 }
 
-/// Load an image from `path` into the app's texture cache (decoding once),
-/// and return an `egui::Image` sized to `size`. Returns `None` if the file
-/// is missing or undecodable.
-fn art_image(app: &mut App, ctx: &egui::Context, path: &str, size: f32) -> Option<egui::Image<'static>> {
+/// Load an image from `path` into the app's texture cache (decoding once)
+/// and return the texture handle. `None` if missing/undecodable.
+fn cached_texture(app: &mut App, ctx: &egui::Context, path: &str) -> Option<epaint::TextureHandle> {
     if path.is_empty() {
         return None;
     }
     if let Some(tex) = app.image_cache.get(path) {
-        return Some(egui::Image::from_texture(tex).max_size(egui::vec2(size, size)));
+        return Some(tex.clone());
     }
     let Ok(bytes) = std::fs::read(path) else { return None };
     let Ok(img) = image::load_from_memory(&bytes) else { return None };
@@ -342,52 +532,89 @@ fn art_image(app: &mut App, ctx: &egui::Context, path: &str, size: f32) -> Optio
     let color = epaint::ColorImage::from_rgba_unmultiplied([sw, sh], rgba.as_raw());
     let tex = ctx.load_texture(path, color, Default::default());
     app.image_cache.insert(path.to_string(), tex.clone());
-    Some(egui::Image::from_texture(&tex).max_size(egui::vec2(size, size)))
+    Some(tex)
 }
 
-fn art_box(ui: &mut egui::Ui, w: f32, h: f32, label: &str, sub: &str) {
-    let (_, rect) = ui.allocate_space(egui::Vec2::new(w, h));
-    ui.painter().rect_filled(rect, 4.0, THUMB);
-    ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0f32, EDGE));
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(11.0),
-        TEXT_DIM,
-    );
-    if !sub.is_empty() {
-        ui.painter().text(
-            rect.max - egui::vec2(8.0, 8.0),
-            egui::Align2::RIGHT_BOTTOM,
-            sub,
-            egui::FontId::monospace(9.0),
-            TEXT_DIM,
-        );
-    }
-}
-
-/// An artwork box that shows the real image when `path` is available,
-/// otherwise falls back to the greyed-out placeholder.
+/// Draw `path` centered inside a `box_w`×`box_h` region, scaled down (never
+/// up) to fit the box while keeping its aspect ratio. This explicit sizing
+/// avoids egui's `shrink_to_fit()` collapsing the image to a sliver in a
+/// vertical layout. Falls back to the greyed placeholder if the image can't
+/// be loaded.
 fn art_box_img(
     ui: &mut egui::Ui,
     app: &mut App,
-    w: f32,
-    h: f32,
+    box_w: f32,
+    box_h: f32,
     label: &str,
     sub: &str,
     path: &str,
 ) {
-    let img = art_image(app, ui.ctx(), path, h);
-    if let Some(img) = img {
-        ui.add(img.shrink_to_fit());
-        if !sub.is_empty() {
-            ui.add(egui::Label::new(egui::RichText::new(sub).color(TEXT_DIM).size(9.5)));
+    let tex = {
+        let ctx = ui.ctx();
+        cached_texture(app, ctx, path)
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(box_w, box_h), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 4.0, THUMB);
+    match tex {
+        Some(tex) => {
+            let s = tex.size();
+            // Fit inside the box, keep aspect ratio, never enlarge.
+            let scale = (box_w / s[0] as f32).min(box_h / s[1] as f32).min(1.0);
+            let w = s[0] as f32 * scale;
+            let h = s[1] as f32 * scale;
+            let img_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(w, h));
+            ui.painter().image(
+                tex.id(),
+                img_rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+            if !sub.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(sub).color(TEXT_DIM).size(9.5)).wrap_mode(egui::TextWrapMode::Truncate));
+            }
         }
-    } else {
-        art_box(ui, w, h, label, sub);
+        None => {
+            ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0f32, EDGE));
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::proportional(11.0),
+                TEXT_DIM,
+            );
+            if !sub.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(sub).color(TEXT_DIM).size(9.5)));
+            }
+        }
     }
 }
+
+/// A small square avatar (actor head-shot) drawn into `side`×`side`,
+/// aspect-preserved. Placeholder if the image is unavailable.
+fn avatar_box(ui: &mut egui::Ui, app: &mut App, side: f32, path: &str) {
+    let tex = {
+        let ctx = ui.ctx();
+        cached_texture(app, ctx, path)
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 6.0, THUMB);
+    if let Some(tex) = tex {
+        let s = tex.size();
+        let aspect = if s[1] > 0 { s[0] as f32 / s[1] as f32 } else { 1.0 };
+        let w = side.min(side * aspect);
+        let h = side.min(side / aspect);
+        ui.painter().image(
+            tex.id(),
+            egui::Rect::from_center_size(rect.center(), egui::vec2(w, h)),
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    }
+}
+
+/// Color used for error / "missing" text (a muted red that reads on the
+/// dark panel fill).
+const FLAG_ERROR: Color32 = Color32::from_rgb(205, 90, 90);
 
 fn tab_btn(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     let btn = egui::Button::new(egui::RichText::new(label).color(if active { TEXT } else { TEXT_DIM }))
@@ -398,7 +625,9 @@ fn tab_btn(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     ui.add(btn).clicked()
 }
 
-/// Tree row: caret + label + tail. Clicking returns `clicked=true`.
+/// Tree row: caret + label + tail. Returns `(clicked, row_rect_local)` —
+/// the row rect in the *current Ui's local* coordinate space (the space the
+/// painter draws into), so callers can overlay indicators on it directly.
 ///
 /// Why this is hand-rolled: egui 0.28 builds a `ui.horizontal` container's
 /// `Response` with `Sense::hover()` only, so `resp.response.clicked()` on the
@@ -419,7 +648,11 @@ fn tree_row_id(
     selected: bool,
     label: &str,
     tail: &str,
-) -> bool {
+    // Optional right-aligned indicator glyphs painted over the row (e.g.
+    // the per-episode NFO/Artwork/Sub/Audio flags). Each is a
+    // `(glyph, color)` pair drawn right-to-left at the row's right edge.
+    indicators: Option<&[(String, Color32)]>,
+) -> (bool, egui::Rect) {
     let indent = 8.0 + (depth as f32) * 16.0;
     let line_h = 20.0;
     let row_w = f32::max(ui.available_width() - indent, 40.0);
@@ -459,7 +692,29 @@ fn tree_row_id(
         );
     }
 
-    ui.interact(row_rect, id, egui::Sense::click()).clicked()
+    // Right-aligned indicator glyphs (e.g. the per-episode NFO/Artwork/Sub/
+    // Audio flags). Painted inside the same scope as the row so they fall
+    // inside the painter's current clip rect.
+    if let Some(flags) = indicators {
+        let mut x = row_rect.max.x - 5.0;
+        let cy = row_rect.center().y;
+        let gap = 13.0;
+        for (glyph, color) in flags.iter().rev() {
+            if !glyph.is_empty() {
+                ui.painter().text(
+                    egui::pos2(x, cy),
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    egui::FontId::proportional(11.0),
+                    *color,
+                );
+            }
+            x -= gap;
+        }
+    }
+
+    let clicked = ui.interact(row_rect, id, egui::Sense::click()).clicked();
+    (clicked, row_rect)
 }
 
 // ── inspector views ────────────────────────────────────────────────────
@@ -510,7 +765,7 @@ fn view_details(ui: &mut egui::Ui, app: &mut App, r: &Row) {
             if let Some(a) = poster {
                 art_box_img(ui, app, 92.0, 132.0, "Poster", a.dimensions.as_str(), a.path.as_str());
             } else {
-                art_box(ui, 92.0, 132.0, "Poster", "");
+                art_box_img(ui, app, 92.0, 132.0, "Poster", "", "");
             }
         });
         ui.add_space(8.0);
@@ -613,11 +868,9 @@ fn view_cast(ui: &mut egui::Ui, app: &mut App, r: &Row) {
             }
             ui.horizontal(|ui| {
                 if let Some(path) = actor_art.get(&c.name.to_lowercase()) {
-                    if let Some(img) = art_image(app, ui.ctx(), path, 42.0) {
-                        ui.add(img);
-                    }
+                    avatar_box(ui, app, 42.0, path);
                 } else {
-                    let (_, rect) = ui.allocate_space(egui::Vec2::new(42.0, 42.0));
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(42.0, 42.0), egui::Sense::hover());
                     ui.painter().rect_filled(rect, 6.0, THUMB);
                     ui.painter().text(
                         rect.center(),
@@ -734,7 +987,7 @@ fn tree_movies(ui: &mut egui::Ui, app: &mut App) {
         for (i, r) in rows.iter().enumerate() {
             let sel = app.multi.contains(&r.id) || app.selected == r.id;
             let tail = format!("{} · {}", r.year.map(|y| y.to_string()).unwrap_or_default(), r.certification);
-            if tree_row_id(ui, ui.id().with("movie_row").with(i), 0, false, false, sel, r.title.as_str(), &tail) {
+            if tree_row_id(ui, ui.id().with("movie_row").with(i), 0, false, false, sel, r.title.as_str(), &tail, None).0 {
                 if ctrl {
                     if app.multi.contains(&r.id) {
                         app.multi.remove(&r.id);
@@ -760,7 +1013,7 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
             let open = app.expanded.contains(&sk);
             let sel = app.multi.contains(&r.id);
             let tail = format!("S{} E{} · {}", r.seasons_total, r.episodes_total, r.show_status);
-            if tree_row_id(ui, sk.as_id(), 0, true, open, sel, r.title.as_str(), &tail) {
+            if tree_row_id(ui, sk.as_id(), 0, true, open, sel, r.title.as_str(), &tail, None).0 {
                 if open {
                     app.expanded.remove(&sk);
                 } else {
@@ -783,7 +1036,7 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
                     let sek = Node::Season(r.id, s.number);
                     let sopen = app.expanded.contains(&sek);
                     let tail = format!("{} eps", s.episodes.len());
-                    if tree_row_id(ui, sek.as_id(), 1, true, sopen, false, &format!("Season {}", s.number), &tail) {
+                    if tree_row_id(ui, sek.as_id(), 1, true, sopen, false, &format!("Season {}", s.number), &tail, None).0 {
                         if sopen {
                             app.expanded.remove(&sek);
                         } else {
@@ -793,11 +1046,44 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
                     }
                     if sopen {
                         for (ei, e) in s.episodes.iter().enumerate() {
-                            let mark = if e.watched { "✓" } else { " " };
-                            let tail = format!("{} {mark}", e.runtime);
-                            if tree_row_id(ui, ui.id().with("ep").with(r.id).with(s.number).with(ei), 2, false, false, false, &format!("E{:02} {}", e.number, e.title), &tail) {
-                                app.selected = r.id;
-                            }
+                            // Watched marker (√ is in the default font; the
+                            // dedicated ✓ glyph is not).
+                            let mark = if e.watched { "√" } else { "" };
+                            let tail = if mark.is_empty() {
+                                e.runtime.clone()
+                            } else {
+                                format!("{} {mark}", e.runtime)
+                            };
+                            // Right-side indicators (per the reference UI):
+                            // NFO · Artwork · Sub · Audio. Green ✓ = present,
+                            // red ✗ = missing, empty field = unknown.
+                            const FLAG_OK: Color32 = Color32::from_rgb(90, 190, 90);
+                            const FLAG_NO: Color32 = Color32::from_rgb(200, 80, 80);
+                            // √ = present, × = missing (both in the default
+                            // font; the dedicated ✓/✗ glyphs are not).
+                            let glyph = |s: crate::model::FlagState| -> (String, Color32) {
+                                match s.as_option() {
+                                    Some(true) => ("√".to_string(), FLAG_OK),
+                                    Some(false) => ("×".to_string(), FLAG_NO),
+                                    None => (String::new(), Color32::TRANSPARENT),
+                                }
+                            };
+                            let indicators: Vec<(String, Color32)> = [
+                                e.flags.nfo, e.flags.artwork,
+                                e.flags.subtitles, e.flags.audio,
+                            ]
+                            .iter()
+                            .map(|s| glyph(*s))
+                            .collect();
+                            tree_row_id(
+                                ui,
+                                ui.id().with("ep").with(r.id).with(s.number).with(ei),
+                                2, false, false, false,
+                                &format!("E{:02} {}", e.number, e.title),
+                                &tail,
+                                Some(&indicators),
+                            );
+                            app.selected = r.id;
                         }
                     }
                 }
@@ -815,7 +1101,7 @@ fn tree_sets(ui: &mut egui::Ui, app: &mut App) {
             let open = app.expanded.contains(&sk);
             let sel = app.multi.contains(&r.id);
             let tail = format!("{} movies · {}", r.members.len(), r.runtime);
-            if tree_row_id(ui, sk.as_id(), 0, true, open, sel, r.title.as_str(), &tail) {
+            if tree_row_id(ui, sk.as_id(), 0, true, open, sel, r.title.as_str(), &tail, None).0 {
                 if open {
                     app.expanded.remove(&sk);
                 } else {
@@ -837,7 +1123,7 @@ fn tree_sets(ui: &mut egui::Ui, app: &mut App) {
                 for (i, m) in r.members.iter().enumerate() {
                     let mk = Node::Member(r.id, i);
                     let tail = r.year.map(|y| format!("({})", y)).unwrap_or_default();
-                    if tree_row_id(ui, mk.as_id(), 1, true, app.expanded.contains(&mk), false, m, &tail) {
+                    if tree_row_id(ui, mk.as_id(), 1, true, app.expanded.contains(&mk), false, m, &tail, None).0 {
                         if app.expanded.contains(&mk) {
                             app.expanded.remove(&mk);
                         } else {
@@ -891,7 +1177,16 @@ fn right_pane(ui: &mut egui::Ui, app: &mut App) {
             None => {
                 ui.add(egui::Label::new(egui::RichText::new("Select an entry from the list to show its details.").color(TEXT_DIM)));
                 ui.add_space(10.0);
-                art_box(ui, 150.0, 215.0, "Poster", "placeholder");
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(150.0, 215.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 4.0, THUMB);
+                ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0f32, EDGE));
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Poster",
+                    egui::FontId::proportional(11.0),
+                    TEXT_DIM,
+                );
             }
         }
         ui.add_space(12.0);
@@ -1017,6 +1312,13 @@ fn dlg_options(ui: &mut egui::Ui, app: &mut App) {
                 ui.checkbox(&mut app.opt_subtitles, "Subtitles");
                 ui.checkbox(&mut app.opt_trailers, "Trailers");
             });
+            ui.add_space(4.0);
+
+            // ── TMDB API key (used by Search & Identify) ──
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("TMDB key:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_tmdb_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("TMDB API v3 key (optional, for online search)"));
+            });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1114,6 +1416,257 @@ fn dlg_del(ui: &mut egui::Ui, app: &mut App) {
         });
 }
 
+// ── Search & Identify dialog ────────────────────────────────────────────
+
+/// A single result row in the middle list of the Search dialog.
+/// Returns true if the whole row was clicked.
+fn search_result_row(ui: &mut egui::Ui, selected: bool, h: &crate::model::SearchHit) -> bool {
+    let row_top = ui.cursor().min;
+    let content = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let t = if h.title.is_empty() { "…".to_string() } else { h.title.clone() };
+            ui.add(egui::Label::new(egui::RichText::new(t).strong().size(11.5)).truncate());
+            let y = if h.year > 0 { h.year.to_string() } else { "-".to_string() };
+            ui.add(egui::Label::new(egui::RichText::new(y).color(TEXT_DIM).size(11.0)));
+            let id = h.id.to_string();
+            ui.add(egui::Label::new(egui::RichText::new(id).color(TEXT_DIM).size(11.0).monospace()));
+            let vote = if h.vote > 0.0 { format!("{:.1}", h.vote) } else { "-".to_string() };
+            ui.add(egui::Label::new(egui::RichText::new(vote).color(TEXT_DIM).size(11.0)));
+        })
+        .response;
+    let row_rect = egui::Rect::from_min_max(
+        row_top,
+        row_top + egui::vec2(f32::max(ui.available_width(), content.rect.width()), 18.0),
+    );
+    // Selection background + accent bar (painter only).
+    if selected {
+        ui.painter().rect_filled(row_rect, 0.0, ROW_SEL);
+        ui.painter().vline(
+            row_rect.min.x,
+            egui::Rangef::new(f32::from(row_rect.min.y), f32::from(row_rect.max.y)),
+            egui::Stroke::new(2.0f32, ACCENT),
+        );
+    }
+    // Make the whole row clickable (labels are hover-sense and can't steal it).
+    ui.interact(row_rect, ui.id().with("search_row").with(&h.title).with(h.id), egui::Sense::click())
+        .clicked()
+}
+
+/// Search & Identify dialog (mirrors the reference screenshot).
+fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
+    if !app.search_open {
+        return;
+    }
+    let is_multi = app.search_queue.len() > 1;
+    let pos = (app.search_index + 1).to_string();
+
+    // On the first frame after opening, fire the initial search (the
+    // original code searches with default values on open).
+    if app.search_auto {
+        app.search_auto = false;
+        app.run_search_now();
+    }
+
+    egui::Window::new(format!("Search & Identify  ({}/{}{})", pos, app.search_queue.len(), if is_multi { " — multiple entries" } else { "" }))
+        .min_size(egui::vec2(720.0, 0.0))
+        .resizable(true)
+        .collapsible(false)
+        .show(ctx_of(ui), |ui| {
+            // ── top row: the path the entry is stored at ──────────────
+            let path = app.search_current_row().map(|r| r.file_path.clone()).unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(egui::RichText::new("📁").size(14.0)));
+                let p = if path.is_empty() { "(no path)".to_string() } else { path.clone() };
+                ui.add(egui::Label::new(egui::RichText::new(p).size(12.0).monospace()).wrap_mode(egui::TextWrapMode::Truncate));
+            });
+            ui.add_space(6.0);
+
+            // ── scraper + language + query + search ───────────────────
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(60.0, 16.0), egui::Label::new(egui::RichText::new("Scraper:").color(TEXT_DIM)));
+                let cur = app.search_scraper.clone();
+                let mut next_scraper: Option<String> = None;
+                let _ = egui::ComboBox::from_id_source(egui::Id::new("search_scraper"))
+                    .selected_text(cur.clone())
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        for s in ["themoviedb.org", "tvdb", "imdb"] {
+                            if ui.selectable_label(cur == s, s.to_string()).clicked() {
+                                next_scraper = Some(s.to_string());
+                                break;
+                            }
+                        }
+                        None::<()>
+                    });
+                if let Some(v) = next_scraper {
+                    app.search_scraper = v;
+                }
+                ui.add_space(8.0);
+                ui.add_sized(egui::vec2(60.0, 16.0), egui::Label::new(egui::RichText::new("Language:").color(TEXT_DIM)));
+                let cur = app.search_language.clone();
+                let mut next_lang: Option<String> = None;
+                let _ = egui::ComboBox::from_id_source(egui::Id::new("search_language"))
+                    .selected_text(cur.clone())
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for s in ["en", "de", "fr", "es"] {
+                            if ui.selectable_label(cur == s, s.to_string()).clicked() {
+                                next_lang = Some(s.to_string());
+                                break;
+                            }
+                        }
+                        None::<()>
+                    });
+                if let Some(v) = next_lang {
+                    app.search_language = v;
+                }
+                ui.add_space(8.0);
+                // `desired_width` controls a TextEdit's allocated width (a plain
+                // `min_size` is ignored for layout and let the field grow past
+                // the row, clipping the Search button). Chosen so the whole row
+                // fits the ~688px dialog.
+                ui.add(egui::TextEdit::singleline(&mut app.search_query).desired_width(185.0).min_size(egui::vec2(0.0, 22.0)));
+                if ui.add(egui::Button::new("Search")).clicked() {
+                    app.run_search_now();
+                }
+            });
+            ui.add_space(8.0);
+
+            // ── results list (left) + preview (right) ─────────────────
+            // The left column gets a fixed width *inside a scope* so the
+            // `set_width` does not leak up to the window (calling it directly
+            // on the dialog's `ui` collapsed the whole dialog to 330px wide
+            // and clipped the Search button + footer). The preview takes the
+            // remaining width.
+            let left_w = 330.0;
+            ui.horizontal(|ui| {
+                ui.scope(|ui| {
+                    ui.set_width(left_w);
+                    ui.set_height(300.0);
+                    egui::Frame::none().fill(PANEL).rounding(Rounding::same(3.0)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.add(egui::Label::new(egui::RichText::new("Search result").strong().size(11.0)));
+                            ui.add(egui::Label::new(egui::RichText::new("Year").strong().size(11.0)));
+                            ui.add(egui::Label::new(egui::RichText::new("ID").strong().size(11.0)));
+                            ui.add(egui::Label::new(egui::RichText::new("★").strong().size(11.0)));
+                        });
+                        ui.add(egui::Separator::default().horizontal().spacing(4.0));
+                        if let Some(err) = app.search_error.as_deref() {
+                            ui.add(egui::Label::new(egui::RichText::new(err).color(FLAG_ERROR).size(11.0)).wrap_mode(egui::TextWrapMode::Extend));
+                        }
+                        if app.search_hits.is_empty() && app.search_error.is_none() {
+                            ui.add(egui::Label::new(egui::RichText::new("No results — run a search.").color(TEXT_DIM)));
+                        }
+                        egui::ScrollArea::vertical().id_source("search_results").auto_shrink([false, false]).show(ui, |ui| {
+                            for (i, h) in app.search_hits.iter().enumerate() {
+                                let sel = app.search_selected == Some(i);
+                                if search_result_row(ui, sel, h) {
+                                    app.search_selected = Some(i);
+                                }
+                            }
+                        });
+                    });
+                });
+                ui.add_space(16.0);
+
+                // right column — preview (poster + title + overview)
+                egui::Frame::none().fill(PANEL).rounding(Rounding::same(3.0)).show(ui, |ui| {
+                    ui.set_height(300.0);
+                    let hit = app.search_selected.and_then(|i| app.search_hits.get(i)).cloned();
+                    match hit {
+                        Some(h) => {
+                            ui.horizontal(|ui| {
+                                let poster_w = 120.0;
+                                let poster_h = 180.0;
+                                if h.poster_url.is_empty() {
+                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(poster_w, poster_h), egui::Sense::hover());
+                                    ui.painter().rect_filled(rect, 4.0, THUMB);
+                                    ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0f32, EDGE));
+                                } else {
+                                    ui.add(
+                                        egui::Image::from_uri(h.poster_url.clone())
+                                            .max_size(egui::vec2(poster_w, poster_h))
+                                            .maintain_aspect_ratio(true)
+                                            .rounding(Rounding::same(4.0)),
+                                    );
+                                }
+                                ui.add_space(10.0);
+                                ui.add(egui::Label::new(egui::RichText::new(h.title.clone()).strong().size(15.0)));
+                                if h.year > 0 {
+                                    ui.add(egui::Label::new(egui::RichText::new(h.year.to_string()).color(TEXT_DIM)));
+                                }
+                                if h.vote > 0.0 {
+                                    ui.add(egui::Label::new(egui::RichText::new(format!("★ {:.1}", h.vote)).color(ACCENT)));
+                                }
+                                if !h.overview.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.add(egui::Label::new(egui::RichText::new(h.overview.clone()).size(11.5)).wrap_mode(egui::TextWrapMode::Extend));
+                                }
+                            });
+                        }
+                        None => {
+                            ui.add(egui::Label::new(egui::RichText::new("Select a result to preview it.").color(TEXT_DIM)));
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(120.0, 180.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 4.0, THUMB);
+                        }
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            // ── footer ────────────────────────────────────────────────
+            // Single entry:  [Cancel] [OK]
+            //   OK confirms the selected match and closes the dialog.
+            // Several entries: [◀ Back] … [Cancel] [Next ▶] (or [OK] on the
+            //   last entry). Next confirms the current match and advances;
+            //   Back reverts to the previous entry, restoring the match that
+            //   was already confirmed for it.
+            let is_last = app.search_index + 1 >= app.search_queue.len();
+            let can_confirm = app.search_selected.is_some() && !app.search_hits.is_empty();
+            ui.horizontal(|ui| {
+                if is_multi && app.search_index > 0 {
+                    if ui.add_enabled(app.search_index > 0, egui::Button::new("◀ Back")).clicked() {
+                        app.search_back();
+                        app.status = "Back to previous entry.".into();
+                    }
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(format!("Entry {} of {}", app.search_index + 1, app.search_queue.len()))
+                            .color(TEXT_DIM)
+                            .size(11.0),
+                    ));
+                    ui.add_space(12.0);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Cancel")).clicked() {
+                        app.search_open = false;
+                        app.status = "Search & Identify: cancelled.".into();
+                        return;
+                    }
+                    // The right-hand action button: "OK" for a single entry (or
+                    // the last of several), "Next ▶" to confirm + advance.
+                    let next_label = if is_multi && !is_last { "Next ▶" } else { "OK" };
+                    if ui.add_enabled(can_confirm, egui::Button::new(next_label)).clicked() {
+                        let msg = app.confirm_search_current();
+                        if is_multi && !is_last {
+                            app.search_next();
+                            app.status = format!("{msg} — on to the next entry.");
+                        } else {
+                            app.search_open = false;
+                            app.status = if is_multi {
+                                format!("{msg} — finished all {} entries.", app.search_queue.len())
+                            } else {
+                                msg
+                            };
+                        }
+                    }
+                });
+            });
+        });
+}
+
 // ── top toolbar: logo + icon buttons with drop-downs ───────────────────
 
 fn dialog_dropdown(
@@ -1184,9 +1737,13 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
             |app, what| crate::backend::refresh(app, what));
         ui.add(egui::Separator::default().vertical());
         dialog_dropdown(ui, app, "search", "Search & scrape",
-            &["New movies", "New seasons", "New episodes",
+            &["Search & identify selected", "Search & identify current",
+              "New movies", "New seasons", "New episodes",
               "Selected: scrape details", "Selected: download missing"],
-            |app, what| crate::backend::scrape_search(app, what));
+            |app, what| match what {
+                "Search & identify selected" | "Search & identify current" => app.open_search(),
+                w => crate::backend::scrape_search(app, w),
+            });
         ui.add(egui::Separator::default().vertical());
         dialog_dropdown(ui, app, "edit", "Edit",
             &["Edit details", "Edit cast", "Edit files",
@@ -1334,6 +1891,7 @@ pub fn ui(ctx: &egui::Context, app: &mut App) {
             ui.allocate_ui_at_rect(r_detail, |ui| right_pane(ui, app));
 
             dlg_options(ui, app);
+            dlg_search(ui, app);
             dlg_add(ui, app);
             dlg_del(ui, app);
         });
