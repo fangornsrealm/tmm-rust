@@ -1,6 +1,10 @@
-//! TMDB, Trakt, OMDb and TVMaze scraper module
+//! Media scraper module — TMDB, Trakt, OMDb, TVMaze, OFDB, Fernsehserien,
+//! MPDb.tv and more. Each provider lives in its own sub-module with pure
+//! `parse_*` functions over canned JSON/HTML so they can be unit-tested
+//! offline.
 
 pub mod fernsehserien;
+pub mod mpdbtv;
 pub mod omdb;
 pub mod ofdb;
 pub mod tmdb;
@@ -8,6 +12,7 @@ pub mod trakt;
 pub mod tvmaze;
 
 pub use fernsehserien::{FernsehserienScraper, FernsehserienError};
+pub use mpdbtv::{MpdbScraper, MpdbError};
 pub use omdb::{OmdbScraper, OmdbError};
 pub use ofdb::{OfdbScraper, OfdbError};
 pub use tmdb::{TmdbScraper, TmdbError};
