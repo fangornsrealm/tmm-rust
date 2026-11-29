@@ -5,4 +5,4 @@ Compare the current implementation of the parsers with the original JAVA code in
 
 Build Scrapers for all the sites that we have original JAVA code in reference_src/tinyMediaManager and integrate them into the UI.
 
-For faster startup times and sorted list of items and episodes build a database (rusqlite) to store all the metadata in. Wire it with the parser so it deletes entries that are no longer in the parsed directories. On startup fill with the current content and on refresh update with new entries or delete missing ones.
+For faster startup times and sorted list of items and episodes build a database. Look at original JAVA code in reference_src/tinyMediaManager if we can build the same or if we use an existing database (rusqlite) to store all the metadata in. Wire it with the parser so it deletes entries that are no longer in the parsed directories. On startup fill with the current content and on refresh update with new entries or delete missing ones.

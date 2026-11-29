@@ -1,10 +1,12 @@
 # Tmm-rust
 
-This is the Rust implementation of tinyMediaManager.
+This is the Rust implementation of [tinyMediaManager](https://gitlab.com/tinyMediaManager/tinyMediaManager).
+
+My collection is too large to handle with the JAVA version, so I asked my local LLM to rewrite it in rust.
 
 ## Current Status
 
-This project is in active development.
+This project is in active development. The UI shows something and the basic functionality starts to work. There is a lot of code that still needs to be written.
 
 ## Project Structure
 
