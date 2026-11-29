@@ -39,6 +39,165 @@ use crate::model::{
 /// richer, id-less `tmm_core::entities::MediaFile` used by the sample path.
 type CoreMediaFile = tmm_core::media_file::MediaFile;
 
+// ── SQLite metadata database (tmm-storage::database) ───────────────────
+//
+// Fast startup + sorted lists: the database holds a column per overview
+// field (title, year, release/air date, …) plus the full entity JSON, and
+// a `scraped_at` stamp so scraped metadata never has to be fetched twice.
+//
+// DB file: `<storage_dir>/library.sqlite`.
+
+pub fn database_path(storage_dir: &std::path::Path) -> std::path::PathBuf {
+    storage_dir.join("library.sqlite")
+}
+
+/// Open (creating + migrating) the SQLite metadata database.
+pub fn open_database(storage_dir: &std::path::Path) -> Result<tmm_storage::database::Database, String> {
+    tmm_storage::database::Database::open(&database_path(storage_dir)).map_err(|e| e.to_string())
+}
+
+/// Collect the NFO/media paths of a scanned library — the "present" set the
+/// DB sync uses to drop rows that are no longer on disk.
+fn library_paths(movies: &[Movie], shows: &[TvShow]) -> std::collections::HashSet<String> {
+    let mut paths = std::collections::HashSet::new();
+    for m in movies {
+        if let Some(p) = &m.nfo_path {
+            paths.insert(p.to_string_lossy().into_owned());
+        }
+        if let Some(p) = &m.file_path {
+            paths.insert(p.to_string_lossy().into_owned());
+        }
+    }
+    for s in shows {
+        if let Some(p) = &s.nfo_path {
+            paths.insert(p.to_string_lossy().into_owned());
+        }
+        if let Some(p) = &s.file_path {
+            paths.insert(p.to_string_lossy().into_owned());
+        }
+    }
+    paths
+}
+
+/// What a refresh sync covers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DbSyncScope {
+    /// Only the movie table is reconciled (movies list + present paths).
+    Movies,
+    /// Only the TV-show table (and its episodes) is reconciled.
+    Shows,
+    /// Both tables are reconciled (full-library refresh / startup).
+    All,
+}
+
+/// Persist the scanned library into the SQLite database AND keep the JSON
+/// store in sync (fallback). `scope` limits which table(s) are reconciled —
+/// a "Refresh movies" run must not delete TV rows and vice versa.
+/// Returns a human-readable report, e.g. `"+3 movies, −1 stale"`.
+pub fn sync_database(
+    storage_dir: &std::path::Path,
+    movies: &[Movie],
+    shows: &[TvShow],
+    files: &HashMap<Uuid, CoreMediaFile>,
+    sets: &[MovieSet],
+    scope: DbSyncScope,
+) -> String {
+    let db = match open_database(storage_dir) {
+        Ok(db) => db,
+        Err(e) => return format!("database unavailable ({e}) — JSON store only"),
+    };
+
+    // Media files (video + artwork + subtitles) referenced by this batch.
+    let ids = |m: &Movie| m.media_files.iter().cloned().collect::<std::collections::HashSet<Uuid>>();
+    for m in movies {
+        let wanted = ids(m);
+        for f in files.values().filter(|f| wanted.contains(&f.id)) {
+            let _ = db.upsert_media_file(f, Some(&m.id));
+        }
+    }
+    for s in shows {
+        let wanted: std::collections::HashSet<Uuid> = s
+            .media_files
+            .iter()
+            .cloned()
+            .chain(s.episodes.iter().flat_map(|e| e.media_files.iter().cloned()))
+            .collect();
+        for f in files.values().filter(|f| wanted.contains(&f.id)) {
+            let _ = db.upsert_media_file(f, Some(&s.id));
+        }
+    }
+
+    let mut report = String::new();
+    let paths = library_paths(movies, shows);
+    if scope == DbSyncScope::Movies || scope == DbSyncScope::All {
+        if let Ok(r) = db.sync_movies(movies, &paths) {
+            report.push_str(&format!(" +{} movies, −{} stale", r.upserted, r.removed));
+        }
+    }
+    if scope == DbSyncScope::Shows || scope == DbSyncScope::All {
+        if let Ok(r) = db.sync_tvshows(shows, &paths) {
+            report.push_str(&format!(" +{} shows, −{} stale", r.upserted, r.removed));
+        }
+    }
+    for s in sets {
+        let _ = db.upsert_movie_set(s);
+    }
+    if report.is_empty() {
+        report.push_str(" (no changes)");
+    }
+    report
+}
+
+/// Load the whole library from the SQLite database (fast path). Falls back
+/// to the JSON store for anything the DB cannot provide (movie sets).
+pub fn load_from_db(
+    storage_dir: &std::path::Path,
+) -> (Vec<Movie>, Vec<TvShow>, Vec<MovieSet>, HashMap<Uuid, CoreMediaFile>) {
+    let (mut movies, mut shows, mut sets, mut files) =
+        load_from_storage(storage_dir);
+
+    let db = match open_database(storage_dir) {
+        Ok(db) => db,
+        Err(_) => return (movies, shows, sets, files),
+    };
+    if let Ok(db_movies) = db.list_movies() {
+        movies = db_movies;
+    }
+    if let Ok(db_shows) = db.list_tvshows() {
+        shows = db_shows;
+    }
+    if let Ok(db_sets) = db.list_movie_sets() {
+        sets = db_sets;
+    }
+
+    // Re-attach referenced media files from the DB, falling back to the
+    // JSON store when the DB has no row for a given file id.
+    let mut wanted: Vec<Uuid> = movies.iter().flat_map(|m| m.media_files.iter().cloned()).collect();
+    wanted.extend(shows.iter().flat_map(|s| {
+        s.media_files
+            .iter()
+            .cloned()
+            .chain(s.episodes.iter().flat_map(|e| e.media_files.iter().cloned()))
+    }));
+    files.clear();
+    if let Ok(db_files) = db.list_media_files(&wanted) {
+        for f in db_files {
+            files.insert(f.id, f);
+        }
+    }
+    // Fill any gaps from the JSON store (rows never synced to the DB).
+    if let Ok(fs) = tmm_storage::media_file_store::MediaFileStore::new(storage_dir) {
+        if let Ok(list) = fs.list_media_files() {
+            for f in list {
+                if wanted.contains(&f.id) && !files.contains_key(&f.id) {
+                    files.insert(f.id, f);
+                }
+            }
+        }
+    }
+    (movies, shows, sets, files)
+}
+
 // ── UUID → u64 helpers ────────────────────────────────────────────────
 
 fn uuid_to_u64(id: &Uuid) -> u64 {
@@ -294,12 +453,34 @@ pub fn sample_library() -> Library {
 // ── Real library pipeline: storage (tmm-storage) ───────────────────────
 
 /// Persist the parsed library (movies + tv shows + their media files) to the
-/// JSON stores under `storage_dir` via the tmm-storage crate.
+/// JSON stores under `storage_dir` via the tmm-storage crate, AND into the
+/// SQLite metadata database (fast startup + sorted lists).
+/// `scope` limits which DB table(s) get reconciled.
 pub fn save_to_storage(
     storage_dir: &std::path::Path,
     movies: &[Movie],
     shows: &[TvShow],
     files: &HashMap<Uuid, CoreMediaFile>,
+) -> String {
+    let scope = if movies.is_empty() {
+        DbSyncScope::Shows
+    } else if shows.is_empty() {
+        DbSyncScope::Movies
+    } else {
+        DbSyncScope::All
+    };
+    let saved = save_to_storage_scoped(storage_dir, movies, shows, files, &[], scope);
+    saved
+}
+
+/// `save_to_storage` with an explicit `scope` and movie-set list.
+pub fn save_to_storage_scoped(
+    storage_dir: &std::path::Path,
+    movies: &[Movie],
+    shows: &[TvShow],
+    files: &HashMap<Uuid, CoreMediaFile>,
+    sets: &[MovieSet],
+    scope: DbSyncScope,
 ) -> String {
     let mut n_files = 0usize;
     let mut n_ok = 0usize;
@@ -324,7 +505,11 @@ pub fn save_to_storage(
             }
         }
     }
-    format!("saved {n_ok} entr(y/ies) + {n_files} media file(s) to {}", storage_dir.display())
+    let db_report = sync_database(storage_dir, movies, shows, files, sets, scope);
+    format!(
+        "saved {n_ok} entr(y/ies) + {n_files} media file(s) to {} — DB{db_report}",
+        storage_dir.display()
+    )
 }
 
 /// Load the persisted library from the JSON stores. Returns
@@ -1642,9 +1827,9 @@ pub fn scrape_search(app: &mut crate::app::App, what: &str) {
 }
 
 /// Rebuild the UI rows (all three categories) from the library currently
-/// persisted in `app.storage_dir`.
+/// persisted in `app.storage_dir` (SQLite database first, JSON fallback).
 fn rebuild_rows(app: &mut crate::app::App) -> (usize, usize, usize) {
-    let (movies, shows, sets, files) = load_from_storage(&app.storage_dir);
+    let (movies, shows, sets, files) = load_from_db(&app.storage_dir);
     let (m, s, st) = core_library_to_laf(&movies, &shows, &sets, &files);
     let first = m
         .iter()
@@ -1686,7 +1871,7 @@ pub fn refresh(app: &mut crate::app::App, what: &str) {
                 return;
             }
             let (movies, files) = scan_movies(&dirs);
-            let saved = save_to_storage(&app.storage_dir, &movies, &[], &files);
+            let saved = save_to_storage_scoped(&app.storage_dir, &movies, &[], &files, &[], DbSyncScope::Movies);
             let (nm, ns, nt) = rebuild_rows(app);
             app.status = format!(
                 "Refresh movies: {} movies from {} — {}; library: {nm} movies, {ns} shows, {nt} sets",
@@ -1715,7 +1900,7 @@ pub fn refresh(app: &mut crate::app::App, what: &str) {
                 return;
             }
             let (shows, files) = scan_tv(&dirs);
-            let saved = save_to_storage(&app.storage_dir, &[], &shows, &files);
+            let saved = save_to_storage_scoped(&app.storage_dir, &[], &shows, &files, &[], DbSyncScope::Shows);
             let (nm, ns, nt) = rebuild_rows(app);
             app.status = format!(
                 "Refresh TV shows: {} shows from {} — {}; library: {nm} movies, {ns} shows, {nt} sets",

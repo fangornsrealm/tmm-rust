@@ -104,7 +104,9 @@ fn main() {
             )
         }
         None => {
-            let (movies, shows, sets, files) = backend::load_from_storage(&storage_dir);
+            // Fast path: the SQLite database (sorted lists, no re-parsing).
+            // Falls back to the JSON store for anything missing there.
+            let (movies, shows, sets, files) = backend::load_from_db(&storage_dir);
             if movies.is_empty() && shows.is_empty() {
                 match config_dirs() {
                     Some((movie_dirs, tv_dirs)) => {

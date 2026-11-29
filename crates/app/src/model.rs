@@ -258,7 +258,7 @@ pub struct SearchHit {
     /// Provider id (e.g. the TMDB numeric id).
     pub id: i64,
     pub title: String,
-    /// First-air / release year (0 if unknown).
+    /// Release year (0 if unknown).
     pub year: i32,
     /// Vote average 0..10 from the provider (0 if unknown).
     pub vote: f32,
