@@ -1,8 +1,223 @@
-
 # Todo
 
-Compare the current implementation of the parsers with the original JAVA code in reference_src/tinyMediaManager and check that everything is parsed in the same way and every parsed result is stored in the internal data.
+# 1. Parsers: full parity with the Java reference (IN PROGRESS)
 
-Build Scrapers for all the sites that we have original JAVA code in reference_src/tinyMediaManager and integrate them into the UI.
+Compare the current implementation of the parsers with the original JAVA code in
+`reference_src/tinyMediaManager` and check that everything is parsed in the same way
+and every parsed result is stored in the internal data.
 
-For faster startup times and sorted list of items and episodes build a database. Look at original JAVA code in reference_src/tinyMediaManager if we can build the same or if we use an existing database (rusqlite) to store all the metadata in. Wire it with the parser so it deletes entries that are no longer in the parsed directories. On startup fill with the current content and on refresh update with new entries or delete missing ones.
+## What the Java parsers do (spec extracted from the reference)
+
+Root elements: `movie` (Kodi) or `recording` (NextPVR); `tvshow`; `season`;
+`episodedetails` (Kodi, possibly several per file) / `recording` (NextPVR).
+
+Shared helpers replicated:
+- `MetadataUtil.parseInt`: strip `[,\.\s]` then `int::parse`;
+- `ParserUtils.split`: split on `[;,\/|]`, trim, drop blanks;
+- `DateUtils.parseDate`: ~35 regex-matched formats (yyyyMMdd, yyyy-MM-dd,
+  dd.MM.yyyy, dd MMM yyyy, ISO8601 with/without TZ, with seconds/fraction, MediaInfo
+  `z` prefix, …) — implement the superset that covers all NFO cases;
+- `MediaIdUtil.isValidImdbId`: `^tt\d{6,}$`;
+- `https?://` URL validation for all artwork;
+- rating name normalization: `themoviedb`→`tmdb`, `rottenTomatoes`→`tomatometerallcritics`,
+  `metascore`→`metacritic`.
+
+### MovieNfoParser (Java: 2126 lines)
+Fields: title, originaltitle, sorttitle, year, top250, plot, outline, tagline,
+runtime, certification|mpaa, premiered|aired|releasedate, watched, playcount,
+languages, source, edition, original_filename, user_note, english_title, tmm_locked,
+ids (`id`/`imdb`/`imdbid` with IMDB-pattern check, `tmdbId`, `uniqueid[@type]`,
+`ids/entry[key,value]`, `ids/<provider>`, `tmdbCollectionId`),
+ratings (`rating`+`votes`, `userrating`, nested `ratings/rating[@name,@max]` with
+`value`/`votes`, `criticrating` → max=100), sets (`sets/set`, `set` with
+`name`/`setname`+`overview`/`setdescription`+`tmdbcolid`, plain `set` text,
+`collectionnumber`), artwork `thumb[@aspect]` → poster/banner/clearart/clearlogo/
+discart/landscape/keyart/squareart/logo, `fanart` (nested `thumb` or plain text),
+genres (`genres/genre` or repeated `genre`, split on delimiters), country (single
+tag → comma/slash split), studio (same), `credits`/`director` (single → split,
+parse `tmdbid`/`imdbid`/`tvdbid` attrs when only one name), `producer`, `crew`
+(children: name/role[@subrole]/thumb/profile/tmdbid/tvdbid/imdbid), `tag`,
+`actor` (children incl. `GuestStar` type), `showlink`, `trailer` (Kodi YouTube
+plugin URLs rewritten to https watch URLs; hdtrailers plugin decoded),
+`fileinfo/streamdetails` → video (codec/aspect/width/height/durationinseconds/
+hdrtype/stereomode), audio (codec/language/channels), subtitle (language),
+`epbookmark`, `lastplayed`, `status`, `code`, `dateadded`, and the list of
+unsupported root elements. Validity: non-blank title.
+
+### TvShowNfoParser (Java)
+All movie-like fields (plus `showtitle`, `status` aired-status, `crew`,
+`characterart` aspect, `namedseason[@number]`, `seasonplot[@number]`,
+season artwork `thumb[@type=season,@season,@aspect]` → per-season
+poster/banner/thumb maps, `fanart[@url]` prefix handling, `episode_groups`
+with `episode[@id,@name,@season,@episode,@active]`, `episodeguide`, `enddate`,
+`user_note`, `tmm_locked`) + same artwork/id/rating/actor/crew/genre/studio/
+country/tag handling as movie. Validity: non-blank title.
+
+### TvShowSeasonNfoParser (Java)
+`seasonnumber`, `title`, `sorttitle`, `plot`, `user_note`,
+`thumb[@aspect in poster|banner|landscape]`, `fanart` (incl. `url` prefix),
+unsupported elements. Validity: season > -1.
+
+### TvShowEpisodeNfoParser (Java)
+Per `<episodedetails>` (Kodi) or `<recording>` (NextPVR): title (or `subtitle`
+/ `description` for NextPVR), originaltitle, english_title, showtitle, season,
+episode, displayseason, displayepisode, ratings (3 styles), year, top250, plot,
+outline, tagline, runtime, `thumb` (single, http only), certification|mpaa, ids
+(id→tvdb, uniqueid[@type=unknown]→tvdb, imdb, tmdbId, ids entries), aired|premiered
+| original_air_date, watched/playcount (playcount>0 ⇒ watched), genres (split
+`[/&]`), studio, credits/director/actor/crew (as movie), `tag`, `fileinfo`,
+source, edition, trailer, epbookmark, lastplayed, code, dateadded,
+episodenumberend, original_filename, user_note, `episode_groups/episode`,
+unsupported (IGNORE: `set`, `status`). Validity: first episode has title;
+if >1 episode, episode# mandatory.
+
+### MediaInfoXMLParser (Java, reference copy is truncated at 137 lines)
+`MediaInfo` root; `media` (new) or `file` (old) children; each file: all
+`track[@type]` with every child element kept as key/value; build per-StreamKind
+snapshots (`General`, `Video`, `Audio`, `Text`), take highest duration per kind,
+track filesize/streamsize. Implement: full element capture + per-kind map +
+duration/filesize extraction; document the truncation as an accepted gap.
+
+## Implementation steps (Task 1)
+
+1. **Extend core entities** so every parsed value has a home
+   (all new fields `#[serde(default)]` for backwards-compatible JSON):
+   - `core::movie`: `Person` +person_type/thumb_url/profile_url/ids;
+     `Rating` +max_value; `Trailer` +name/provider/in_nfo;
+     new `Artwork { kind, url }`;
+     `Movie` +top250/english_title/note/locked/showlinks/source/crew/artwork.
+   - `core::tvshow`: `Rating` +votes/max_value;
+     `TvShow` +top250/english_title/show_title/note/locked/status/countries/tags/
+     source/outline/runtime/crew/artwork/episode_guide/end_date;
+     `Season` +title/plot/note/artwork;
+     `Episode` +original_title/english_title/display_season/display_episode/
+     runtime/mpaa/source/edition/note/original_filename/top250/year/outline/
+     tagline/trailer/tags/ids/watched/play_count/last_played/date_added/crew/ratings.
+   - Fix all struct-literal sites (app backend, scraper tmdb) for the new fields.
+2. **Rewrite `tmm-parsers`** (crates/parsers):
+   - `common/dom.rs`: small quick-xml DOM (Element{name,attrs,children,text};
+     child/children/attr/own_text/whole_text) mirroring jsoup semantics;
+   - `common/parsing.rs`: shared helpers (split, parseInt, dates, imdb check,
+     URL check, person/rating/thumb/fanart block parsers);
+   - `movie/parser.rs`: full `MovieNfo` struct + `parse_nfo_content` /
+     `parse_nfo_file` (Kodi + NextPVR) + `to_core_movie()` mapper;
+   - `tvshow/mod.rs`: full `TvShowNfo`, `TvShowSeasonNfo`, `TvShowEpisodeNfo`
+     (+`EpisodeGroup`) + mappers `to_core_tvshow` (season maps → `Season` list),
+     `to_core_season`, `to_core_episode`;
+   - `mediainfo`: full track/element capture + per-kind snapshot;
+   - `batch_loader.rs`: results carry the full structs (`ParsedItem` enum),
+     no more lossy title-only `ParseResult`.
+3. **Wire into internal data (app scan)** — `crates/app/src/backend.rs`:
+   - `scan_movies`: use `tmm_parsers::movie` and store every field into `Movie`;
+   - `scan_tv`: parse `tvshow.nfo` (full), `season.nfo` per season dir,
+     episode NFOs; merge season title/plot/note/artwork into `Season`;
+     store every episode field into `Episode`.
+4. **Tests** (crates/parsers/tests + core unit tests):
+   - golden NFOs copied from `reference_src/.../src/test/resources`
+     (testmovies/*.nfo incl. MovieSets MSnew/MSold/MSmixed, testtvshows/Futurama
+     episodes, Janosik multi-DVD) asserting ids/sets/credits/artwork;
+   - synthetic full-coverage NFOs for every parser asserting each field
+     (3 rating styles, uniqueid, crew, fanart, fileinfo, nextpvr recording,
+     episode groups, multiple episodes per file);
+   - MediaInfo XML with General/Video/Audio/Text tracks.
+5. Acceptance: `cargo build` + `cargo test` green; app scan stores 100% of the
+   fields the Java parsers extract (spot-checked against the spec above).
+
+# 2. Scrapers for all Java providers + UI integration (NOT STARTED)
+
+Build Scrapers for all the sites that we have original JAVA code in
+`reference_src/tinyMediaManager` and integrate them into the UI.
+
+## Providers to implement (dirs under `.../org/tinymediamanager/scraper/`
+that contain a metadata provider)
+
+API providers (movie/tv metadata):
+- `tmdb` (movies + tv shows) — DONE (crates/scraper/src/tmdb), needs TV-show
+  season/episode detail pass + artwork parity
+- `trakt` (ratings/watch status, movies + tv) — stub only, implement OAuth-less
+  `/search`, `/movies/{id}`, `/shows/{id}`, ratings
+- `imdb` (movies + tv, HTML scraping)
+- `thetvdb` (tv shows + episodes, API key)
+- `tvmaze` (tv shows, no key)
+- `ofdb` (movies, German, no key)
+- `moviemeter` (movies, API key)
+- `mpdbtv` (tv shows, no key)
+- `fernsehserien` (tv shows, no key)
+- `thesportsdb` (sports, api key v2)
+- `omdb` (movies, api key)
+- `anidb` (anime movies + tv, XML API)
+- `animeofflinedb` (offline JSON DB — port data files)
+- `universal_movie` / `universal_tvshow` (aggregators — implement as
+  "search across all providers" facades)
+Artwork/trailer providers:
+- `fanarttv` (poster/fanart/logo/banner for movies + tv)
+- `hdtrailersnet` (movie trailers, key)
+Subtitle providers (search only, needed by tasks):
+- `opensubtitles`, `opensubtitles_com`, `subdl`, `yifysubtitles`
+
+## Implementation steps (Task 2)
+
+1. Common layer in `crates/scraper`:
+   - `provider.rs`: `MediaProvider` trait (name, `search(query, year)`,
+     `get_metadata(id)`, `get_genres`, `get_actors`, `get_trailers`,
+     `get_artwork(kind)`), `SearchResult`, `Metadata` structs mirroring Java
+     `MediaMetadata` + `MediaSearchResult`;
+   - `http.rs`: shared reqwest client (UA string from `UserAgent` in Java,
+     JSON + HTML decoders, basic auth header for trakt/opensubtitles).
+2. Implement each provider as `crates/scraper/src/<name>/mod.rs`:
+   - endpoints + params extracted from the Java `*MetadataProvider`/
+     `*Controller` classes;
+   - JSON providers (tmdb/trakt/tvmaze/ofdb/moviemeter/mpdbtv/fernsehserien/
+     thesportsdb/omdb) map JSON → `Metadata` in a pure `parse_*` fn with
+     unit tests over canned JSON (like the existing tmdb module);
+   - HTML/XML providers (imdb, fanarttv, anidb) parse with quick-xml /
+     string matching mirroring the Java regexes.
+3. `registry.rs`: `MediaProviders::get(name)` returning available providers
+   per media type (mirrors Java `MediaProviders`), respecting "has API key"
+   flags from the app settings.
+4. UI integration (`crates/app`):
+   - settings dialog: API-key fields per provider (tmdb, trakt, tvdb, moviemeter,
+     omdb, hdtrailers, opensubtitles) + language + default provider selection;
+   - movies & tv tab: "Search <provider>" dropdown listing enabled providers,
+     search box, result list with year/plot, "Use" button applying metadata
+     (same flow as the existing TMDB demo) and saving via storage;
+   - artwork button (fanarttv) and trailers button (hdtrailersnet) for movies,
+     seasons artwork for tv.
+5. Tests: canned-response parse tests per provider (offline); one live
+   integration test marked `#[ignore]` per provider (needs keys/network).
+
+# 3. rusqlite metadata database with sync (NOT STARTED)
+
+For faster startup times and sorted list of items and episodes build a database
+(rusqlite) to store all the metadata in. Wire it with the parser so it deletes
+entries that are no longer in the parsed directories. On startup fill with the
+current content and on refresh update with new entries or delete missing ones.
+
+## Design
+
+- Add `rusqlite` (bundled) to `crates/storage`; new `tmm-storage::database`:
+  - `movies(id TEXT PK, title, sort_title, year, release_date, nfo_path,
+    media_path, json BLOB)`;
+  - `tvshows(id TEXT PK, title, sort_title, year, show_dir, nfo_path, json BLOB)`;
+  - `episodes(id TEXT PK, show_id FK, season, episode, display_season,
+    display_episode, title, media_path, nfo_path, json BLOB)`;
+  - `media_files(id TEXT PK, path, kind, parent_id)`;
+  - `movie_sets(id, name, tmdb_id, plot)`;
+  - `schema_version INTEGER` pragma; indexes on (title), (show_id, season, episode)
+    for the sorted lists;
+  - full entity JSON stored in `json` BLOB (serde_json) so no field is lost,
+    while the columns power fast sorted queries.
+- API: `Database::open(path)`, `upsert_movie/tvshow/episode/media_file`,
+  `list_movies_by(title|year|...)`, `list_episodes_by(show)`,
+  `delete_older_than(path_prefix)` / `sync(paths_present: &HashSet<String>) ->
+  (added, removed)` which deletes rows whose nfo/media path is not in the
+  scanned set (this is the "delete entries no longer in the parsed directories"
+  requirement).
+- Wiring:
+  - startup: if DB exists → load sorted lists from it (fast path); else/first run
+    → scan dirs with `tmm-parsers`, `sync()` to fill DB;
+  - refresh button → scan again, `sync()` upserts new + deletes missing,
+    then reload lists from DB;
+  - keep the JSON-file store as fallback (feature flag / on failure).
+- Acceptance: `cargo test` green with in-memory DB tests (fill, sort query,
+  upsert, delete-missing); app startup with a prebuilt DB skips re-parsing.

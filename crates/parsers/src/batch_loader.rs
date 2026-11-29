@@ -1,13 +1,15 @@
-//! Batch loader module for media file discovery and metadata parsing
+//! Batch loader module for media file discovery and metadata parsing.
 //!
-//! This module provides functionality to scan directories recursively for
-//! NFO files, media files, and MediaInfo XML files, then parse their metadata.
+//! Scans directories recursively for NFO files and media files, then parses
+//! their metadata with the full-fidelity parsers and stores the parsed
+//! results in the core entities.
 
 use std::path::{Path, PathBuf};
 
-use crate::movie::parser::MovieNfoParser;
-use crate::tvshow::{TvShowNfoParser, TvShowSeasonNfoParser, TvShowEpisodeNfoParser};
-use crate::mediainfo::MediaInfoXMLParser;
+use crate::movie::MovieNfo;
+use crate::tvshow::episode::EpisodeNfo;
+use crate::tvshow::season::SeasonNfo;
+use crate::tvshow::show::TvShowNfo;
 
 /// Configuration for the batch loader
 #[derive(Debug, Clone, Default)]
@@ -19,15 +21,14 @@ pub struct BatchLoaderConfig {
     pub output_directory: Option<PathBuf>,
 }
 
-/// Result of parsing a media file
+/// A parsed NFO result carrying the full parsed structure.
 #[derive(Debug, Clone)]
-pub enum ParseResult {
-    Movie(String),
-    TvShow(String),
-    Season(String),
-    Episode(String),
+pub enum ParsedItem {
+    Movie(MovieNfo),
+    TvShow(TvShowNfo),
+    Season(SeasonNfo),
+    Episode(EpisodeNfo),
     MediaInfo(PathBuf),
-    None,
 }
 
 /// Discovered file information
@@ -49,37 +50,24 @@ pub enum FileType {
     MediaInfoXml,
 }
 
-/// Result of NFO parsing
-#[derive(Debug, Clone)]
-pub enum NfoParseResultType {
-    Movie(String),
-    TvShow(String),
-    Season(String),
-    Episode(String),
-    None,
-}
-
 /// Batch load result
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BatchLoadResult {
     pub discovered_files: Vec<DiscoveredFile>,
-    pub parse_results: Vec<ParseResult>,
+    pub parse_results: Vec<ParsedItem>,
 }
 
 /// Batch loader for media files and metadata
 #[derive(Debug)]
 pub struct BatchLoader {
     config: BatchLoaderConfig,
-    results: Vec<ParseResult>,
+    results: Vec<ParsedItem>,
 }
 
 impl BatchLoader {
     /// Create a new batch loader with the given configuration
     pub fn new(config: BatchLoaderConfig) -> Self {
-        Self {
-            config,
-            results: Vec::new(),
-        }
+        Self { config, results: Vec::new() }
     }
 
     /// Scan media directories for files
@@ -101,15 +89,17 @@ impl BatchLoader {
 
     /// Recursively scan a directory for media files
     fn scan_directory(&self, dir: &Path, media_files: &mut Vec<PathBuf>, extensions: &[&str]) {
-        for entry in std::fs::read_dir(dir).expect("Failed to read directory") {
-            let entry = entry.expect("Failed to read directory entry");
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
             let path = entry.path();
 
             if path.is_dir() && self.config.scan_subdirectories {
                 self.scan_directory(&path, media_files, extensions);
             } else if path.is_file() {
                 if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                    if extensions.contains(&ext) {
+                    if extensions.contains(&ext.to_lowercase().as_str()) {
                         media_files.push(path.clone());
                     }
                 }
@@ -123,9 +113,11 @@ impl BatchLoader {
             let nfo_path = file.with_extension("nfo");
 
             if nfo_path.exists() {
-                let content = std::fs::read_to_string(&nfo_path).unwrap_or_default();
-                let result = self.parse_nfo_content(&content);
-                self.results.push(result);
+                if let Ok(content) = std::fs::read_to_string(&nfo_path) {
+                    if let Some(result) = self.parse_nfo_content(&content) {
+                        self.results.push(result);
+                    }
+                }
             }
         }
     }
@@ -134,49 +126,29 @@ impl BatchLoader {
     pub fn parse_mediatool_xml_files(&mut self, media_files: &[PathBuf]) {
         for file in media_files {
             let xml_path = file.with_extension("mediainfo.xml");
-
             if xml_path.exists() {
-                let parser = MediaInfoXMLParser::new(&xml_path);
-                match parser.parse_xml() {
-                    Ok(results) => {
-                        for _result in results {
-                            self.results.push(ParseResult::MediaInfo(file.clone()));
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Error parsing MediaInfo XML for {:?}: {}", file, e);
-                    }
-                }
+                self.results.push(ParsedItem::MediaInfo(xml_path));
             }
         }
     }
 
-    /// Parse NFO content and return the result
-    fn parse_nfo_content(&self, content: &str) -> ParseResult {
-        // Try to determine the type of NFO by checking for root element
-        if content.contains("<movie>") {
-            if let Ok(movie) = MovieNfoParser::new(content.to_string()).parse() {
-                return ParseResult::Movie(movie.title);
+    /// Parse NFO content and determine its type (movie / tvshow / season /
+    /// episode) by the document root element, then parse it fully.
+    pub fn parse_nfo_content(&self, content: &str) -> Option<ParsedItem> {
+        let root = crate::common::dom::parse(content).root?;
+        match root.name.as_str() {
+            "movie" => Some(ParsedItem::Movie(crate::movie::parse_nfo_content(content))),
+            "tvshow" => Some(ParsedItem::TvShow(crate::tvshow::show::parse_nfo_content(content))),
+            "season" => Some(ParsedItem::Season(crate::tvshow::season::parse_nfo_content(content))),
+            "episodedetails" | "recording" => {
+                Some(ParsedItem::Episode(crate::tvshow::episode::parse_nfo_content(content)))
             }
-        } else if content.contains("<tvshow>") {
-            if let Ok(show) = TvShowNfoParser::new(content.to_string()).parse() {
-                return ParseResult::TvShow(show.title);
-            }
-        } else if content.contains("<season>") {
-            if let Ok(season) = TvShowSeasonNfoParser::new(content.to_string()).parse() {
-                return ParseResult::Season(format!("Season {}", season.season_number.unwrap_or(-1)));
-            }
-        } else if content.contains("<episodedetails>") {
-            if let Ok(episode) = TvShowEpisodeNfoParser::new(content.to_string()).parse() {
-                return ParseResult::Episode(episode.title);
-            }
+            _ => None,
         }
-
-        ParseResult::None
     }
 
     /// Get all parsing results
-    pub fn get_results(&self) -> &[ParseResult] {
+    pub fn get_results(&self) -> &[ParsedItem] {
         &self.results
     }
 
@@ -213,10 +185,10 @@ mod tests {
         "#;
 
         let loader = BatchLoader::default();
-        let result = loader.parse_nfo_content(content);
-        
+        let result = loader.parse_nfo_content(content).unwrap();
+
         match result {
-            ParseResult::Movie(title) => assert_eq!(title, "Test Movie"),
+            ParsedItem::Movie(nfo) => assert_eq!(nfo.title, "Test Movie"),
             _ => panic!("Expected Movie result"),
         }
     }

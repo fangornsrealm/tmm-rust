@@ -279,21 +279,14 @@ impl TmdbScraper {
                         title: e.title.clone(),
                         plot: if e.overview.is_empty() { None } else { Some(e.overview.clone()) },
                         release_date: parse_iso_date(&e.air_date),
-                        rating: None,
-                        directors: Vec::new(),
-                        writers: Vec::new(),
-                        guest_stars: Vec::new(),
-                        media_files: Vec::new(),
+                        ..Default::default()
                     };
                     ep_count += 1;
                     s.episodes.push(ep);
                 }
                 let existing = s.seasons.iter().position(|se| se.season_number == n);
-                let entry = tmm_core::tvshow::Season {
-                    season_number: n,
-                    episode_count: ep_count,
-                    artwork_path: None,
-                };
+                let mut entry = tmm_core::tvshow::Season::new(n);
+                entry.episode_count = ep_count;
                 match existing {
                     Some(i) => s.seasons[i] = entry,
                     None => s.seasons.push(entry),
@@ -465,19 +458,19 @@ pub fn apply_details_to_movie(details: TmdbMovieDetails, movie: &Movie) -> Movie
             source: "tmdb".to_string(),
             value: details.vote_average,
             votes: Some(details.vote_count),
-            user: false,
+            ..Default::default()
         });
     }
     m.actors = details
         .cast
         .into_iter()
-        .map(|c| Person { name: c.name, role: Some(c.character) })
+        .map(|c| Person { name: c.name, role: Some(c.character), ..Default::default() })
         .collect();
     m.directors = details
         .crew
         .into_iter()
         .filter(|c| c.character.eq_ignore_ascii_case("Director"))
-        .map(|c| Person { name: c.name, role: None })
+        .map(|c| Person { name: c.name, role: None, ..Default::default() })
         .collect();
     m.trailers = details
         .trailers
@@ -487,6 +480,7 @@ pub fn apply_details_to_movie(details: TmdbMovieDetails, movie: &Movie) -> Movie
         .map(|t| Trailer {
             url: format!("https://www.youtube.com/watch?v={}", t.key),
             quality: Some(t.name),
+            ..Default::default()
         })
         .collect();
     if let Some(best) = details.posters.into_iter().max_by_key(|p| p.width) {
@@ -586,17 +580,18 @@ pub fn apply_details_to_show(
         s.rating = Some(Rating {
             value: details.vote_average,
             source: "tmdb".to_string(),
+            ..Default::default()
         });
     }
     s.actors = details
         .cast
         .into_iter()
-        .map(|c| Person { name: c.name, role: Some(c.character) })
+        .map(|c| Person { name: c.name, role: Some(c.character), ..Default::default() })
         .collect();
     s.creators = details
         .creators
         .into_iter()
-        .map(|name| Person { name, role: None })
+        .map(|name| Person { name, role: None, ..Default::default() })
         .collect();
     // Remember the best poster image so artwork download can reuse it.
     if let Some(best) = details.posters.into_iter().max_by_key(|p| p.width) {

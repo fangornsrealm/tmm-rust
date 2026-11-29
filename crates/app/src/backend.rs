@@ -121,6 +121,7 @@ pub fn sample_library() -> Library {
             value: 180.0 + (i as f32) * 4.0,
             votes: Some(100 + i as u32 * 7),
             user: false,
+            ..Default::default()
         });
         m.actors.push(MoviePerson::with_role("Avery Stone", "Director & Producer"));
         m.actors.push(MoviePerson::with_role("Riley Hart", "Casting"));
@@ -130,6 +131,7 @@ pub fn sample_library() -> Library {
             imdb_id: Some(format!("tt{:07}", 9000000 + i as u32 * 137)),
             tmdb_id: Some(1000 + i as i64),
             tvdb_id: None,
+            ..Default::default()
         };
         // One video file.
         let vf = MediaFile {
@@ -216,15 +218,17 @@ pub fn sample_library() -> Library {
         s.rating = Some(TvRating {
             value: (6.5 + (i as f32) * 0.3) as f32,
             source: "TVDB".into(),
+            ..Default::default()
         });
         s.ids = MediaIds {
             imdb_id: Some(format!("tt700000{}", 1 + i)),
             tmdb_id: Some(500 + i as i64),
             tvdb_id: Some(900 + i as i64),
+            ..Default::default()
         };
-        s.actors.push(TvPerson { name: "Dana Ruiz".into(), role: Some("Creator & Producer".into()) });
-        s.actors.push(TvPerson { name: "Iris Calloway".into(), role: Some("Writer".into()) });
-        s.actors.push(TvPerson { name: "Owen Brandt".into(), role: Some("Director".into()) });
+        s.actors.push(TvPerson::with_role("Dana Ruiz", "Creator & Producer"));
+        s.actors.push(TvPerson::with_role("Iris Calloway", "Writer"));
+        s.actors.push(TvPerson::with_role("Owen Brandt", "Director"));
         s.plot = Some(format!("A fictional series ({title}) — season {n_seasons} of {n_seasons}. Neutral placeholder text."));
         s.tagline = Some(format!("Season {n_seasons} — one last winter"));
         for snum in 1..=*n_seasons {
@@ -239,19 +243,13 @@ pub fn sample_library() -> Library {
                     rating: Some(TvRating {
                         value: (6.0 + (i as f32) * 0.2) as f32,
                         source: "TVDB".into(),
+                        ..Default::default()
                     }),
-                    directors: Vec::new(),
-                    writers: Vec::new(),
-                    guest_stars: Vec::new(),
-                    media_files: Vec::new(),
+                    ..Default::default()
                 };
                 episodes.push(e);
             }
-            s.seasons.push(Season {
-                season_number: snum,
-                episode_count: *eps_per,
-                artwork_path: None,
-            });
+            s.seasons.push(Season::new(snum));
             s.episodes.extend(episodes);
         }
         // Media files: one video per season S01E01.
@@ -537,15 +535,10 @@ pub fn scan_movies(dirs: &[std::path::PathBuf]) -> (Vec<Movie>, HashMap<Uuid, Co
         }
 
         for v in videos {
-            let mut movie = tmm_core::nfo::movie::parse_nfo_file(&v.with_extension("nfo"))
-                .unwrap_or_else(|_| {
-                    let mut m = Movie::new();
-                    if let Some(stem) = v.file_stem().and_then(|s| s.to_str()) {
-                        m.title = stem.to_string();
-                        m.sort_title = stem.to_string();
-                    }
-                    m
-                });
+            // Full-fidelity NFO parse (all Java-parsed fields) → core Movie.
+            let mut movie = tmm_parsers::movie::parse_nfo_file(&v.with_extension("nfo"))
+                .map(|nfo| nfo.to_core_movie())
+                .unwrap_or_else(|_| Movie::new());
             if movie.title.is_empty() {
                 if let Some(stem) = v.file_stem().and_then(|s| s.to_str()) {
                     movie.title = stem.to_string();
@@ -572,8 +565,7 @@ pub fn scan_movies(dirs: &[std::path::PathBuf]) -> (Vec<Movie>, HashMap<Uuid, Co
                 let people: Vec<String> = movie
                     .actors
                     .iter()
-                    .chain(movie.directors.iter())
-                    .chain(movie.writers.iter())
+                    .chain(movie.crew.iter())
                     .map(|p| p.name.clone())
                     .collect();
                 record_actor_images(dir, &people, &mut files, &mut movie.media_files);
@@ -607,8 +599,10 @@ pub fn scan_tv(dirs: &[std::path::PathBuf]) -> (Vec<TvShow>, HashMap<Uuid, CoreM
                 .find(|p| p.exists());
             if let Some(p) = &nfo {
                 if let Ok(xml) = std::fs::read_to_string(p) {
-                    if let Ok(parsed) = tmm_core::tvshow::TvShow::from_nfo(&xml) {
-                        show = parsed;
+                    // Full-fidelity NFO parse → core TvShow (all Java fields).
+                    let parsed = tmm_parsers::tvshow::show::parse_nfo_content(&xml);
+                    if parsed.valid {
+                        show = parsed.to_core_tvshow();
                     }
                 }
             }
@@ -649,6 +643,20 @@ pub fn scan_tv(dirs: &[std::path::PathBuf]) -> (Vec<TvShow>, HashMap<Uuid, CoreM
                         .parse::<u32>()
                         .unwrap_or(0);
 
+                    // Season metadata from season.nfo (full-fidelity parse).
+                    let mut season_nfo = tmm_core::tvshow::Season::new(snum);
+                    for nfo_name in ["season.nfo", "season.xml"] {
+                        let spath = sp.join(nfo_name);
+                        if let Ok(sxml) = std::fs::read_to_string(&spath) {
+                            if let Ok(parsed) = tmm_parsers::tvshow::season::parse_nfo_file(&spath) {
+                                if parsed.valid {
+                                    season_nfo = parsed.to_core_season();
+                                }
+                            }
+                        }
+                        break;
+                    }
+
                     let mut eps_in = 0u32;
                     if let Ok(videos) = std::fs::read_dir(&sp) {
                         for ve in videos.flatten() {
@@ -656,24 +664,16 @@ pub fn scan_tv(dirs: &[std::path::PathBuf]) -> (Vec<TvShow>, HashMap<Uuid, CoreM
                             if !vp.is_file() || !is_video_file(&vp) {
                                 continue;
                             }
-                            let mut ep = Episode {
-                                episode_number: 0,
-                                season_number: snum,
-                                title: String::new(),
-                                plot: None,
-                                release_date: None,
-                                rating: None,
-                                directors: Vec::new(),
-                                writers: Vec::new(),
-                                guest_stars: Vec::new(),
-                                media_files: Vec::new(),
-                            };
+                            let mut ep = Episode::default();
+                            ep.season_number = snum;
                             let epnfo = vp.with_extension("nfo");
                             if epnfo.exists() {
                                 if let Ok(xml) = std::fs::read_to_string(&epnfo) {
-                                    if let Ok(mut parsed) = tmm_core::tvshow::parse_episode_nfo(&xml) {
-                                        parsed.season_number = snum.max(parsed.season_number);
-                                        ep = parsed;
+                                    // Full-fidelity episode NFO parse → core Episode.
+                                    let parsed = tmm_parsers::tvshow::episode::parse_nfo_content(&xml);
+                                    if let Some(mut pe) = parsed.to_core_episode() {
+                                        pe.season_number = snum.max(pe.season_number);
+                                        ep = pe;
                                     }
                                 }
                             }
@@ -700,11 +700,9 @@ pub fn scan_tv(dirs: &[std::path::PathBuf]) -> (Vec<TvShow>, HashMap<Uuid, CoreM
                             eps_in += 1;
                         }
                     }
-                    seasons.push(Season {
-                        season_number: snum,
-                        episode_count: eps_in,
-                        artwork_path: None,
-                    });
+                    let mut season = season_nfo;
+                    season.episode_count = eps_in;
+                    seasons.push(season);
                 }
             }
             seasons.sort_by_key(|s| s.season_number);
@@ -785,7 +783,7 @@ pub fn movie_to_row(m: &Movie, files: &HashMap<Uuid, MediaFile>) -> Row {
     r.date_added = "12.03.2025".into();
 
     // Crew: tmm-core Movie has flat `actors`; map into our CrewMember (name, role).
-    for p in m.actors.iter().chain(m.directors.iter()).chain(m.writers.iter()) {
+    for p in m.actors.iter().chain(m.directors.iter()).chain(m.writers.iter()).chain(m.crew.iter()) {
         r.crew.push(CrewMember {
             name: p.name.clone(),
             role: p.role.clone().unwrap_or_else(|| "Crew".into()),
@@ -882,7 +880,7 @@ pub fn show_to_row(s: &TvShow, files: &HashMap<Uuid, MediaFile>) -> Row {
     r.crew = s
         .actors
         .iter()
-        .chain(s.creators.iter())
+        .chain(s.creators.iter()).chain(s.crew.iter())
         .map(|p| CrewMember {
             name: p.name.clone(),
             role: p.role.clone().unwrap_or_else(|| if s.creators.iter().any(|c| c.name == p.name) {
@@ -998,7 +996,7 @@ pub fn core_movie_to_row(m: &Movie, files: &HashMap<Uuid, CoreMediaFile>) -> Row
         m.ids.imdb_id.as_deref().unwrap_or("-")
     );
     r.date_added = m.date_added.format("%d.%m.%Y").to_string();
-    for p in m.actors.iter().chain(m.directors.iter()).chain(m.writers.iter()) {
+    for p in m.actors.iter().chain(m.directors.iter()).chain(m.writers.iter()).chain(m.crew.iter()) {
         r.crew.push(CrewMember {
             name: p.name.clone(),
             role: p.role.clone().unwrap_or_else(|| "Crew".into()),
@@ -1143,7 +1141,7 @@ pub fn core_show_to_row(s: &TvShow, files: &HashMap<Uuid, CoreMediaFile>) -> Row
     r.crew = s
         .actors
         .iter()
-        .chain(s.creators.iter())
+        .chain(s.creators.iter()).chain(s.crew.iter())
         .map(|p| CrewMember {
             name: p.name.clone(),
             role: p
@@ -1307,8 +1305,8 @@ pub fn run_media_info_parser(xml: &str) -> String {
             let mut lines: Vec<String> = Vec::new();
             for f in &files {
                 for t in &f.tracks {
-                    if !t.track_type.is_empty() || !t.codec.is_empty() {
-                        lines.push(format!("{:<9} {}", t.track_type, t.codec));
+                    if !t.kind_name.is_empty() || !t.codec().is_empty() {
+                        lines.push(format!("{:<9} {}", t.kind_name, t.codec()));
                     }
                 }
             }

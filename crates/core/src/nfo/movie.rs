@@ -11,7 +11,7 @@ use quick_xml::events::Event;
 use quick_xml::events::BytesStart;
 use quick_xml::Reader;
 
-use crate::movie::{Movie, Person, Rating, Trailer};
+use crate::movie::{Movie, Person, PersonType, Rating, Trailer};
 use crate::nfo::NfoError;
 use crate::nfo::NfoBuf;
 use crate::nfo::parse_nfo_date;
@@ -51,7 +51,7 @@ pub fn parse_nfo(content: &str) -> Result<Movie, NfoError> {
     let mut actor_name = String::new();
     let mut actor_role = String::new();
     let mut in_actor = false;
-    let mut pending = Rating { source: String::new(), value: 0.0, votes: None, user: false };
+    let mut pending = Rating::default();
     let mut in_rating = 0u32;
 
     // Route a decoded text / CDATA body through the active field handler.
@@ -70,10 +70,10 @@ pub fn parse_nfo(content: &str) -> Result<Movie, NfoError> {
                     T::Runtime => movie.runtime = text.parse().ok(),
                     T::VotesOld => pending.votes = text.parse().ok(),
                     T::UserRating => if let Ok(v) = text.parse::<f32>() {
-                        movie.ratings.push(Rating { source: "user".into(), value: v, votes: None, user: true });
+                        movie.ratings.push(Rating { source: "user".into(), value: v, user: true, ..Default::default() });
                     },
                     T::CriticRating => if let Ok(v) = text.parse::<f32>() {
-                        movie.ratings.push(Rating { source: "critic".into(), value: v, votes: None, user: false });
+                        movie.ratings.push(Rating::new("critic", v));
                     },
                     T::Mpaa => movie.mpaa = Some(text),
                     T::Language => movie.language = Some(text),
@@ -87,7 +87,7 @@ pub fn parse_nfo(content: &str) -> Result<Movie, NfoError> {
                     T::Tag => movie.tags.push(text),
                     T::ActorName => actor_name = text,
                     T::ActorRole => actor_role = text,
-                    T::Trailer => movie.trailers.push(Trailer { url: text, quality: None }),
+                    T::Trailer => movie.trailers.push(Trailer { url: text, ..Default::default() }),
                     T::RatingValue => pending.value = text.parse().unwrap_or(0.0),
                     T::RatingVotes => pending.votes = text.parse().ok(),
                     T::Watched => movie.watched = text.eq_ignore_ascii_case("true") || text == "1",
@@ -136,7 +136,7 @@ pub fn parse_nfo(content: &str) -> Result<Movie, NfoError> {
                 b"premiered" => t = T::Premiered,
                 b"rating" => {
                     in_rating += 1;
-                    pending = Rating { source: attr(&e, "name"), value: 0.0, votes: None, user: false };
+                    pending = Rating { source: attr(&e, "name"), value: 0.0, ..Default::default() };
                 }
                 b"uniqueid" => match attr(&e, "type").as_str() {
                     "tmdb" => t = T::TmdbId,
@@ -168,6 +168,8 @@ pub fn parse_nfo(content: &str) -> Result<Movie, NfoError> {
                         movie.actors.push(Person {
                             name: actor_name.clone(),
                             role: if actor_role.is_empty() { None } else { Some(actor_role.clone()) },
+                            person_type: PersonType::Actor,
+                            ..Default::default()
                         });
                     }
                     in_actor = false;

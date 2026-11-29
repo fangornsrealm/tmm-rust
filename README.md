@@ -32,11 +32,6 @@ cargo build --release
 - Artwork management
 - File renaming and organization
 
-## Migration from Java
-
-- Compatible with existing data format
-- Uses same H2 MVStore database
-
 ## Contributing
 
 Contributions welcome!

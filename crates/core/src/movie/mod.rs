@@ -18,6 +18,10 @@ pub struct MediaIds {
     pub imdb_id: Option<String>,
     pub tmdb_id: Option<i64>,
     pub tvdb_id: Option<i64>,
+    /// Additional provider ids from `<uniqueid type="...">` / `<ids>` entries
+    /// (e.g. "tvdb" for episodes, "trakt", custom providers).
+    #[serde(default)]
+    pub extra: std::collections::BTreeMap<String, String>,
 }
 
 impl MediaIds {
@@ -26,49 +30,132 @@ impl MediaIds {
     }
 }
 
+/// Person type / crew role (mirrors `org.tinymediamanager.core.entities.Person.Type`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PersonType {
+    Actor,
+    Director,
+    Writer,
+    Producer,
+    Guest,
+    #[default]
+    Crew,
+}
+
 /// A person associated with a movie (actor, director, writer, ...).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// All fields after `role` default to empty so existing JSON data stays
+/// loadable and struct-literal construction in older code keeps compiling.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Person {
     pub name: String,
-    /// Role / character name for actors
+    /// Role / character name for actors, crew sub-role otherwise
+    #[serde(default)]
     pub role: Option<String>,
+    /// Crew type (actor/director/writer/producer/guest/crew)
+    #[serde(default)]
+    pub person_type: PersonType,
+    /// Thumbnail URL of the person (NFO `<thumb>`)
+    #[serde(default)]
+    pub thumb_url: Option<String>,
+    /// Profile URL of the person (NFO `<profile>`)
+    #[serde(default)]
+    pub profile_url: Option<String>,
+    /// External person ids (TMDB int, IMDb string, TVDB int)
+    #[serde(default)]
+    pub tmdb_id: Option<i64>,
+    #[serde(default)]
+    pub imdb_id: Option<String>,
+    #[serde(default)]
+    pub tvdb_id: Option<i64>,
 }
 
 impl Person {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), role: None }
+        Self { name: name.into(), ..Self::default() }
     }
 
     pub fn with_role(name: impl Into<String>, role: impl Into<String>) -> Self {
-        Self { name: name.into(), role: Some(role.into()) }
+        Self { name: name.into(), role: Some(role.into()), ..Self::default() }
     }
 }
 
 /// A rating from a specific source (e.g. IMDb, TMDB).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Rating {
-    /// Source name, e.g. "IMDb", "TMDB"
+    /// Source name, e.g. "IMDb", "TMDB", "user", "tomatometerallcritics"
     pub source: String,
-    /// Value, scaled to 0..=10
+    /// Value as given by the source
     pub value: f32,
     /// Number of votes (if known)
+    #[serde(default)]
     pub votes: Option<u32>,
     /// Whether this is the user's own rating
+    #[serde(default)]
     pub user: bool,
+    /// Maximum value of the scale the source uses (default 10, e.g. 100 for tomatometer)
+    #[serde(default = "default_max_value")]
+    pub max_value: i32,
+}
+
+fn default_max_value() -> i32 {
+    10
 }
 
 impl Rating {
     pub fn new(source: impl Into<String>, value: f32) -> Self {
-        Self { source: source.into(), value, votes: None, user: false }
+        Self { source: source.into(), value, votes: None, user: false, max_value: 10 }
+    }
+}
+
+impl Default for Rating {
+    fn default() -> Self {
+        Self { source: String::new(), value: 0.0, votes: None, user: false, max_value: 10 }
     }
 }
 
 /// A movie trailer (usually a YouTube URL from TMDB).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Trailer {
     pub url: String,
     /// Quality label, e.g. "1080p", "720p"
+    #[serde(default)]
     pub quality: Option<String>,
+    /// Display name (e.g. "fromNFO", TMDB trailer name)
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Provider the trailer came from (e.g. "from NFO", "TMDB")
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Whether the trailer is referenced in the NFO file
+    #[serde(default)]
+    pub in_nfo: bool,
+}
+
+/// Artwork kind (mirrors `org.tinymediamanager.core.MediaFileType`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum ArtworkKind {
+    Poster,
+    Banner,
+    Clearart,
+    Clearlogo,
+    Disc,
+    Thumb,
+    Keyart,
+    Squareart,
+    Logo,
+    Characterart,
+    Fanart,
+    Actor,
+}
+
+/// A piece of artwork (url or path) of a given kind.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Artwork {
+    pub kind: ArtworkKind,
+    pub url: String,
 }
 
 /// A movie in the library.
@@ -102,8 +189,38 @@ pub struct Movie {
     pub language: Option<String>,
     /// Movie set / collection name, if assigned
     pub set: Option<String>,
+    /// TMDB id of the movie set/collection
+    #[serde(default)]
+    pub set_tmdb_id: Option<i64>,
     pub ratings: Vec<Rating>,
     pub trailers: Vec<Trailer>,
+    /// Top-250 rank (0 = not listed)
+    #[serde(default)]
+    pub top250: i32,
+    /// English title (for non-English libraries)
+    #[serde(default)]
+    pub english_title: Option<String>,
+    /// User note (NFO `<user_note>`)
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Whether metadata is locked in TMM
+    #[serde(default)]
+    pub locked: bool,
+    /// Linked TV show (showlink)
+    #[serde(default)]
+    pub showlinks: Vec<String>,
+    /// Media source (Blu-ray, DVD, ...)
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Original filename as stored in the NFO
+    #[serde(default)]
+    pub original_filename: Option<String>,
+    /// Crew (director/writer/producer roles with metadata, NFO `<crew>`)
+    #[serde(default)]
+    pub crew: Vec<Person>,
+    /// All artwork URLs of every kind (posters, fanart, banners, ...)
+    #[serde(default)]
+    pub artwork: Vec<Artwork>,
     /// IDs of media files (video, subtitles, artwork) belonging to this movie
     pub media_files: Vec<Uuid>,
     pub watched: bool,
@@ -154,8 +271,18 @@ impl Movie {
             edition: None,
             language: None,
             set: None,
+            set_tmdb_id: None,
             ratings: Vec::new(),
             trailers: Vec::new(),
+            top250: 0,
+            english_title: None,
+            note: None,
+            locked: false,
+            showlinks: Vec::new(),
+            source: None,
+            original_filename: None,
+            crew: Vec::new(),
+            artwork: Vec::new(),
             media_files: Vec::new(),
             watched: false,
             play_count: 0,
@@ -238,8 +365,8 @@ mod tests {
     #[test]
     fn test_best_rating() {
         let mut m = Movie::new();
-        m.ratings.push(Rating { source: "User".into(), value: 1.0, votes: None, user: true });
-        m.ratings.push(Rating { source: "IMDb".into(), value: 8.4, votes: Some(1000), user: false });
+        m.ratings.push(Rating { source: "User".into(), value: 1.0, votes: None, user: true, ..Default::default() });
+        m.ratings.push(Rating { source: "IMDb".into(), value: 8.4, votes: Some(1000), user: false, ..Default::default() });
         assert_eq!(m.get_best_rating().unwrap().source, "IMDb");
     }
 }

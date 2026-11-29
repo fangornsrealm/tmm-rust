@@ -54,7 +54,7 @@ pub fn parse_nfo(content: &str) -> Result<TvShow, NfoError> {
                     },
                     T::Genre => show.genres.push(text),
                     T::ActorName => actor_name = text,
-                    T::Creator => show.creators.push(Person { name: text, role: None }),
+                    T::Creator => show.creators.push(Person { name: text, role: None, ..Default::default() }),
                     T::Studio => if show.studio.is_none() { show.studio = Some(text); },
                     T::Watched => show.watched = text.eq_ignore_ascii_case("true") || text == "1",
                     T::Playcount => show.play_count = text.parse().unwrap_or(0),
@@ -97,7 +97,7 @@ pub fn parse_nfo(content: &str) -> Result<TvShow, NfoError> {
             Ok(Event::End(e)) => {
                 if e.local_name().into_inner() == b"actor" {
                     if !actor_name.is_empty() {
-                        show.actors.push(Person { name: actor_name.clone(), role: None });
+                        show.actors.push(Person { name: actor_name.clone(), role: None, ..Default::default() });
                     }
                     in_actor = false;
                 }
@@ -111,7 +111,7 @@ pub fn parse_nfo(content: &str) -> Result<TvShow, NfoError> {
     }
 
     if has_rating {
-        show.rating = Some(Rating { value: rating_value, source: "NFO".to_string() });
+        show.rating = Some(Rating::new("NFO", rating_value));
     }
 
     Ok(show)
