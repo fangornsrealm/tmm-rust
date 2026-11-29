@@ -4,6 +4,7 @@
 //! offline.
 
 pub mod fernsehserien;
+pub mod moviemeter;
 pub mod mpdbtv;
 pub mod omdb;
 pub mod ofdb;
@@ -13,6 +14,7 @@ pub mod trakt;
 pub mod tvmaze;
 
 pub use fernsehserien::{FernsehserienScraper, FernsehserienError};
+pub use moviemeter::{MoviemeterScraper, MoviemeterError};
 pub use mpdbtv::{MpdbScraper, MpdbError};
 pub use omdb::{OmdbScraper, OmdbError};
 pub use ofdb::{OfdbScraper, OfdbError};
