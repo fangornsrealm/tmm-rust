@@ -82,7 +82,7 @@ impl Person {
 }
 
 /// A rating from a specific source (e.g. IMDb, TMDB).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Rating {
     /// Source name, e.g. "IMDb", "TMDB", "user", "tomatometerallcritics"
     pub source: String,
