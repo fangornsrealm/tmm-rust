@@ -170,6 +170,28 @@ pub fn parse(content: &str) -> Document {
                 }
                 stack.push(Element { name, attrs, children: Vec::new() });
             }
+            Ok(Event::Empty(e)) => {
+                // Self-closing tag: `<x .../>`. Create the element and attach
+                // it to the current parent immediately (no matching End comes).
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                let mut attrs = Vec::new();
+                if let Ok(list) = e.attributes().collect::<Result<Vec<_>, _>>() {
+                    for a in list {
+                        attrs.push((
+                            String::from_utf8_lossy(a.key.local_name().as_ref()).into_owned(),
+                            String::from_utf8_lossy(&a.value).into_owned(),
+                        ));
+                    }
+                }
+                let elem = Element { name, attrs, children: Vec::new() };
+                if stack.is_empty() {
+                    if root.is_none() {
+                        root = Some(elem);
+                    }
+                } else {
+                    stack.last_mut().unwrap().children.push(Node::Element(elem));
+                }
+            }
             Ok(Event::Text(e)) => {
                 if let Ok(t) = e.unescape() {
                     if !t.trim().is_empty() {
@@ -232,4 +254,18 @@ mod tests {
         let doc = parse("<a></a>");
         assert!(doc.root.as_ref().unwrap().single_child("x").is_none());
     }
+
+    #[test]
+    fn self_closing_elements() {
+        let xml = r#"<episode_groups><episode id="aired" season="1" episode="1"/><episode id="display" season="2" episode="7"/></episode_groups>"#;
+        let doc = parse(xml);
+        let root = doc.root.unwrap();
+        assert_eq!(root.name, "episode_groups");
+        let eps = root.child_elements("episode");
+        assert_eq!(eps.len(), 2);
+        assert_eq!(eps[0].attr("id"), "aired");
+        assert_eq!(eps[1].attr("season"), "2");
+        assert_eq!(eps[1].attr("episode"), "7");
+    }
+
 }

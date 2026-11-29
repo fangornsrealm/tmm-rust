@@ -190,15 +190,31 @@ pub fn parse_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     None
 }
 
-/// Rewrite a Kodi/hdtrailers trailer URL to a plain http(s) URL, mirroring
-/// `parseTrailer()` in the Java parsers. Returns the best URL (rewritten
-/// plugin links become watch URLs; plain http(s) links pass through).
-pub fn normalize_trailer(raw: &str) -> Option<String> {
+/// Rewrite a trailer URL for TV-show/episode NFOs. Mirrors the Java
+/// `parseTrailer()`: plugin links are rewritten to watch URLs; the raw NFO
+/// text is used as-is when it is a plain (non-plugin) URL.
+pub fn normalize_trailer_show(raw: &str) -> Option<String> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
     }
+    // Plugin links get rewritten; anything else (plain http(s), local, or
+    // unknown) is stored verbatim when non-blank (Java: `trailer = ownText()`).
+    rewrite_plugin_trailer(s).or_else(|| Some(s.to_string()))
+}
 
+/// Rewrite a trailer URL for *movie* NFOs. The Java movie parser stores the
+/// raw NFO text when it is non-blank (it does not apply the plugin rewrite).
+pub fn normalize_trailer_movie(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+/// Rewrite a Kodi/hdtrailers plugin URL into a plain watch URL.
+fn rewrite_plugin_trailer(s: &str) -> Option<String> {
     // New YouTube plugin: plugin://plugin.video.youtube/play/?video_id=XXX
     if let Some(rest) = s.strip_prefix("plugin://plugin.video.youtube/play/?video_id=") {
         if !rest.is_empty() {
@@ -538,11 +554,24 @@ mod tests {
 
     #[test]
     fn test_trailer_normalize() {
+        // show/episode variant: plugin links are rewritten to watch URLs
         assert_eq!(
-            normalize_trailer("plugin://plugin.video.youtube/play/?video_id=abc123"),
+            normalize_trailer_show("plugin://plugin.video.youtube/play/?video_id=abc123"),
             Some("https://www.youtube.com/watch?v=abc123".to_string())
         );
-        assert_eq!(normalize_trailer("https://example.com/trailer.mp4"), Some("https://example.com/trailer.mp4".to_string()));
-        assert_eq!(normalize_trailer(""), None);
+        assert_eq!(
+            normalize_trailer_show("https://example.com/trailer.mp4"),
+            Some("https://example.com/trailer.mp4".to_string())
+        );
+        assert_eq!(normalize_trailer_show(""), None);
+
+        // movie variant: raw text stored verbatim
+        assert_eq!(
+            normalize_trailer_movie("https://example.com/t.mp4"),
+            Some("https://example.com/t.mp4".to_string())
+        );
+        assert_eq!(normalize_trailer_movie("plugin://plugin.video.youtube/play/?video_id=x"),
+            Some("plugin://plugin.video.youtube/play/?video_id=x".to_string()));
+        assert_eq!(normalize_trailer_movie(""), None);
     }
 }

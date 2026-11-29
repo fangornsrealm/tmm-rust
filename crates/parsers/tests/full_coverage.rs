@@ -7,25 +7,40 @@ use tmm_parsers::tvshow::season::parse_nfo_content as parse_season;
 use tmm_parsers::tvshow::show::parse_nfo_content as parse_tvshow;
 
 #[test]
-fn movie_trailer_rewriting() {
+fn movie_trailer_stores_raw_text_java_semantics() {
+    // Java movie parseTrailer() stores the raw NFO text when non-blank.
     let xml = r#"
     <movie>
       <title>T</title>
-      <trailer>plugin://plugin.video.youtube/play/?video_id=abc123</trailer>
-      <trailer>plugin://plugin.video.youtube/?action=play_video&videoid=xyz789</trailer>
       <trailer>https://example.com/t.mp4</trailer>
-      <trailer>not-a-url</trailer>
+      <trailer>plugin://plugin.video.youtube/play/?video_id=abc123</trailer>
     </movie>"#;
     let nfo = parse_movie(xml);
     assert_eq!(nfo.trailers, vec![
-        "https://www.youtube.com/watch?v=abc123",
-        "https://www.youtube.com/watch?v=xyz789",
         "https://example.com/t.mp4",
+        "plugin://plugin.video.youtube/play/?video_id=abc123",
     ]);
     let movie = nfo.to_core_movie();
-    assert_eq!(movie.trailers.len(), 3);
+    assert_eq!(movie.trailers.len(), 2);
     assert!(movie.trailers.iter().all(|t| t.in_nfo));
     assert!(movie.trailers.iter().all(|t| t.provider.as_deref() == Some("from NFO")));
+}
+
+#[test]
+fn plugin_trailer_rewrite_helper() {
+    // The shared rewrite helper used for shows/episodes resolves plugin links.
+    assert_eq!(
+        tmm_parsers::common::parsing::normalize_trailer_show("plugin://plugin.video.youtube/play/?video_id=abc123").as_deref(),
+        Some("https://www.youtube.com/watch?v=abc123")
+    );
+    assert_eq!(
+        tmm_parsers::common::parsing::normalize_trailer_show("https://example.com/t.mp4").as_deref(),
+        Some("https://example.com/t.mp4")
+    );
+    assert_eq!(
+        tmm_parsers::common::parsing::normalize_trailer_show("").is_none(),
+        true
+    );
 }
 
 #[test]
@@ -183,8 +198,13 @@ fn tvshow_fanart_prefix_and_season_artwork() {
         .artwork
         .iter()
         .any(|a| a.kind == tmm_core::movie::ArtworkKind::Poster));
-    assert_eq!(show.episode_group.as_deref(), None); // stored on show? -> not in mapper
+    // episode groups + active group stored on the show
     assert_eq!(show.episode_groups.len(), 2);
+    assert!(show
+        .episode_groups
+        .iter()
+        .any(|n| n.group.eq_ignore_ascii_case("aired") && n.season == 1 && n.episode == 5));
+    assert_eq!(show.episode_group.as_deref(), Some("aired"));
 }
 
 #[test]
@@ -291,7 +311,9 @@ fn episode_episode_groups() {
       </episode_groups>
     </episodedetails>"#;
     let nfo = parse_episode(xml);
+    assert_eq!(nfo.episodes[0].episode_numbers.len(), 2, "raw episode numbers parsed: {:?}", nfo.episodes[0].episode_numbers);
     let ep = nfo.to_core_episode().unwrap();
+    assert_eq!(ep.episode_numbers.len(), 2, "core episode numbers: {:?}", ep.episode_numbers);
     assert_eq!(ep.episode_numbers.len(), 2);
     assert!(ep.episode_numbers.iter().any(|n| n.group == "aired" && n.season == 1 && n.episode == 1));
     assert!(ep

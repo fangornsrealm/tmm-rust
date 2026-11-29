@@ -648,10 +648,9 @@ pub fn scan_tv(dirs: &[std::path::PathBuf]) -> (Vec<TvShow>, HashMap<Uuid, CoreM
                     for nfo_name in ["season.nfo", "season.xml"] {
                         let spath = sp.join(nfo_name);
                         if let Ok(sxml) = std::fs::read_to_string(&spath) {
-                            if let Ok(parsed) = tmm_parsers::tvshow::season::parse_nfo_file(&spath) {
-                                if parsed.valid {
-                                    season_nfo = parsed.to_core_season();
-                                }
+                            let parsed = tmm_parsers::tvshow::season::parse_nfo_content(&sxml);
+                            if parsed.valid {
+                                season_nfo = parsed.to_core_season();
                             }
                         }
                         break;

@@ -506,7 +506,7 @@ fn to_core_episode(e: &EpisodeNfoItem) -> Episode {
         ep.note = Some(e.user_note.clone());
     }
     if !e.trailer.is_empty() {
-        if let Some(url) = p::normalize_trailer(&e.trailer) {
+        if let Some(url) = p::normalize_trailer_show(&e.trailer) {
             ep.trailer = Some(url);
         }
     }
@@ -586,7 +586,7 @@ fn to_core_episode(e: &EpisodeNfoItem) -> Episode {
 
     // trailer (also as a Trailer entry)
     if !e.trailer.is_empty() {
-        if let Some(url) = p::normalize_trailer(&e.trailer) {
+        if let Some(url) = p::normalize_trailer_show(&e.trailer) {
             ep.trailer = Some(url);
         }
     }

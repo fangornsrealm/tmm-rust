@@ -510,8 +510,11 @@ impl TvShowNfo {
         if !self.enddate.is_empty() {
             show.end_date = Some(self.enddate.clone());
         }
+        // episode groups (active group + all numbered groups)
+        show.episode_group = self.episode_group_active.clone();
+        show.episode_groups = self.episode_groups.clone();
         if !self.trailer.is_empty() {
-            if let Some(url) = p::normalize_trailer(&self.trailer) {
+            if let Some(url) = p::normalize_trailer_show(&self.trailer) {
                 show.trailers.push(tmm_core::movie::Trailer {
                     url,
                     name: Some("fromNFO".into()),

@@ -265,6 +265,15 @@ fn parse_kodi_fields(root: &Element, nfo: &mut MovieNfo) {
 fn parse_nextpvr_fields(root: &Element, nfo: &mut MovieNfo) {
     parse_ids_kodi(root, nfo);
     parse_genres(root, nfo);
+    // NextPVR: the certification comes in the rating tag (Java
+    // parseCertificationInRating — handled separately to avoid clashing with
+    // the numeric Kodi ratings).
+    if let Some(el) = root.single_child("rating") {
+        let value = el.own_text();
+        if value.parse::<f32>().is_err() {
+            nfo.certification = value;
+        }
+    }
     parse_unsupported(root, nfo, NEXTPVR_SUPPORTED);
 }
 
@@ -414,16 +423,22 @@ fn parse_fanart(root: &Element, nfo: &mut MovieNfo) {
     let Some(fanart) = root.single_child("fanart") else {
         return;
     };
+    let prefix = fanart.attr("url");
     let thumb = fanart.child_elements("thumb");
+    // thumb children available
     if !thumb.is_empty() {
         for el in thumb {
             let url = el.own_text();
             if !url.is_empty() && p::is_url(&url) {
                 nfo.fanarts.push(url);
+            } else if !url.is_empty() && p::is_url(&prefix) {
+                nfo.fanarts.push(format!("{prefix}{url}"));
             }
         }
     } else if !fanart.own_text().is_empty() && p::is_url(&fanart.own_text()) {
         nfo.fanarts.push(fanart.own_text());
+    } else if !fanart.own_text().is_empty() && p::is_url(&prefix) {
+        nfo.fanarts.push(format!("{prefix}{}", fanart.own_text()));
     }
 }
 
@@ -544,7 +559,7 @@ fn parse_fileinfo(root: &Element, nfo: &mut MovieNfo) {
 
 fn parse_trailers(root: &Element, nfo: &mut MovieNfo) {
     for el in root.child_elements("trailer") {
-        if let Some(url) = p::normalize_trailer(&el.own_text()) {
+        if let Some(url) = p::normalize_trailer_movie(&el.own_text()) {
             nfo.trailers.push(url);
         }
     }
