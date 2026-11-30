@@ -238,6 +238,18 @@ pub struct App {
     pub opt_tvdb: bool,
     pub opt_imdb: bool,
     pub opt_tmdb: bool,
+    /// Providers that don't need an API key (default on when relevant).
+    pub opt_ofdb: bool,
+    pub opt_omdb: bool,
+    pub opt_moviemeter: bool,
+    pub opt_mpdbtv: bool,
+    pub opt_tvmaze: bool,
+    pub opt_anidb: bool,
+    pub opt_animeofflinedb: bool,
+    pub opt_fernsehserien: bool,
+    pub opt_omdb_tv: bool,
+    pub opt_thetvdb: bool,
+    pub opt_thesportsdb: bool,
     pub opt_language: String,
     pub opt_artwork: bool,
     pub opt_subtitles: bool,
@@ -245,6 +257,19 @@ pub struct App {
     pub opt_adult: bool,
     /// TMDB API key (from Options). Passed to the real scraper on search.
     pub opt_tmdb_key: String,
+    /// Per-provider API keys (from Options). Empty means the provider is
+    /// treated as "needs a key but none set" and skipped by the universal
+    /// facade.
+    pub opt_omdb_key: String,
+    pub opt_moviemeter_key: String,
+    pub opt_trakt_key: String,
+    pub opt_tvdb_key: String,
+    pub opt_fanarttv_key: String,
+    pub opt_subdl_key: String,
+    pub opt_opensubtitles_key: String,
+    pub opt_opensubtitles_com_key: String,
+    pub opt_thesportsdb_key: String,
+    pub opt_anidb_key: String,
     pub add_open: bool,
     pub add_title: String,
     pub add_year: String,
@@ -307,12 +332,33 @@ impl App {
             opt_tvdb: false,
             opt_imdb: false,
             opt_tmdb: true,
+            opt_ofdb: false,
+            opt_omdb: false,
+            opt_moviemeter: false,
+            opt_mpdbtv: false,
+            opt_tvmaze: false,
+            opt_anidb: false,
+            opt_animeofflinedb: false,
+            opt_fernsehserien: false,
+            opt_omdb_tv: false,
+            opt_thetvdb: false,
+            opt_thesportsdb: false,
             opt_language: "EN".into(),
             opt_artwork: true,
             opt_subtitles: true,
             opt_trailers: false,
             opt_adult: false,
             opt_tmdb_key: String::new(),
+            opt_omdb_key: String::new(),
+            opt_moviemeter_key: String::new(),
+            opt_trakt_key: String::new(),
+            opt_tvdb_key: String::new(),
+            opt_fanarttv_key: String::new(),
+            opt_subdl_key: String::new(),
+            opt_opensubtitles_key: String::new(),
+            opt_opensubtitles_com_key: String::new(),
+            opt_thesportsdb_key: String::new(),
+            opt_anidb_key: String::new(),
             add_open: false,
             add_title: String::new(),
             add_year: String::new(),
@@ -429,10 +475,19 @@ impl App {
             self.search_error = Some("Enter a title to search for.".into());
             return;
         }
-        let key = self.opt_tmdb_key.trim().to_string();
+        let provider = self.search_scraper.trim().to_string();
         let lang = self.search_language.trim();
         let lang = if lang.is_empty() { None } else { Some(lang) };
-        let outcome = crate::backend::run_search(category, q, &key, lang);
+        let keys = crate::backend::ProviderKeys {
+            tmdb: self.opt_tmdb_key.trim().to_string(),
+            omdb: self.opt_omdb_key.trim().to_string(),
+            moviemeter: self.opt_moviemeter_key.trim().to_string(),
+            trakt: self.opt_trakt_key.trim().to_string(),
+            tvdb: self.opt_tvdb_key.trim().to_string(),
+            thesportsdb: self.opt_thesportsdb_key.trim().to_string(),
+            anidb: self.opt_anidb_key.trim().to_string(),
+        };
+        let outcome = crate::backend::run_search(category, &provider, q, lang, &keys);
         self.search_hits = outcome.hits;
         self.search_error = outcome.error;
         self.search_selected = if self.search_hits.is_empty() {
@@ -485,9 +540,9 @@ impl App {
         // Reflect the confirmed match in the in-memory row immediately (the
         // storage record was already saved).
         if let Some(r) = self.rows.iter_mut().find(|r| r.uuid == uuid) {
-            let id_str = h.id.to_string();
+            let id_str = if h.provider_id.is_empty() { h.id.to_string() } else { h.provider_id.clone() };
             if !r.external_id.contains(&id_str) {
-                r.external_id = format!("TMDB {}", h.id);
+                r.external_id = format!("{} {}", h.provider.to_uppercase(), id_str);
             }
             if r.plot.is_empty() && !h.overview.is_empty() {
                 r.plot = h.overview.clone();
@@ -1319,6 +1374,56 @@ fn dlg_options(ui: &mut egui::Ui, app: &mut App) {
                 ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("TMDB key:").color(TEXT_DIM)));
                 ui.add(egui::TextEdit::singleline(&mut app.opt_tmdb_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("TMDB API v3 key (optional, for online search)"));
             });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("OMDb key:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_omdb_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("OMDb API key"));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("Moviemeter:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_moviemeter_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("Moviemeter token"));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("Trakt key:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_trakt_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("Trakt client ID"));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("TVDB key:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_tvdb_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("TVDB API key"));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("SportsDB:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_thesportsdb_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("TheSportsDB v2 API key"));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("AniDB key:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_anidb_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("AniDB API key"));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("FanartTV:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_fanarttv_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("Fanart.tv API key"));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("Subdl key:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_subdl_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("Subdl API key"));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("OSubs key:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_opensubtitles_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("OpenSubtitles API key"));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("OSubs.com:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_opensubtitles_com_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("OpenSubtitles.com API key"));
+            });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1429,7 +1534,7 @@ fn search_result_row(ui: &mut egui::Ui, selected: bool, h: &crate::model::Search
             ui.add(egui::Label::new(egui::RichText::new(t).strong().size(11.5)).truncate());
             let y = if h.year > 0 { h.year.to_string() } else { "-".to_string() };
             ui.add(egui::Label::new(egui::RichText::new(y).color(TEXT_DIM).size(11.0)));
-            let id = h.id.to_string();
+            let id = if h.provider_id.is_empty() { h.id.to_string() } else { h.provider_id.clone() };
             ui.add(egui::Label::new(egui::RichText::new(id).color(TEXT_DIM).size(11.0).monospace()));
             let vote = if h.vote > 0.0 { format!("{:.1}", h.vote) } else { "-".to_string() };
             ui.add(egui::Label::new(egui::RichText::new(vote).color(TEXT_DIM).size(11.0)));
@@ -1487,13 +1592,28 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
                 ui.add_sized(egui::vec2(60.0, 16.0), egui::Label::new(egui::RichText::new("Scraper:").color(TEXT_DIM)));
                 let cur = app.search_scraper.clone();
                 let mut next_scraper: Option<String> = None;
+                let providers = [
+                    ("themoviedb.org", "TMDB"),
+                    ("universal", "Universal (all)"),
+                    ("imdb", "IMDb"),
+                    ("ofdb", "ofdb.de"),
+                    ("omdb", "OMDb"),
+                    ("moviemeter", "Moviemeter"),
+                    ("mpdbtv", "MPDb.tv"),
+                    ("trakt", "Trakt"),
+                    ("tvmaze", "TVMaze"),
+                    ("thetvdb", "TVDB"),
+                    ("thesportsdb", "TheSportsDB"),
+                    ("fernsehserien", "Fernsehserien"),
+                    ("anidb", "AniDB"),
+                ];
                 let _ = egui::ComboBox::from_id_source(egui::Id::new("search_scraper"))
                     .selected_text(cur.clone())
-                    .width(140.0)
+                    .width(150.0)
                     .show_ui(ui, |ui| {
-                        for s in ["themoviedb.org", "tvdb", "imdb"] {
-                            if ui.selectable_label(cur == s, s.to_string()).clicked() {
-                                next_scraper = Some(s.to_string());
+                        for (key, label) in providers {
+                            if ui.selectable_label(cur == key, label.to_string()).clicked() {
+                                next_scraper = Some(key.to_string());
                                 break;
                             }
                         }

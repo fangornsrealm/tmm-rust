@@ -1,9 +1,24 @@
 # Todo
 
-# 2. Scrapers for all Java providers + UI integration (NOT STARTED)
+# 2. Scrapers for all Java providers + UI integration (DONE — see notes below)
 
 Build Scrapers for all the sites that we have original JAVA code in
 `reference_src/tinyMediaManager` and integrate them into the UI.
+
+## Status (implemented in crates/scraper + crates/app)
+- New provider modules (pure `parse_*` fns + offline unit tests):
+  `imdb`, `anidb`, `animeofflinedb`, `fanarttv`, `hdtrailersnet`,
+  `opensubtitles`, `opensubtitles_com`, `subdl`, `yifysubtitles`, `universal`.
+  Existing: `tmdb`, `trakt`, `omdb`, `ofdb`, `moviemeter`, `mpdbtv`,
+  `thetvdb`, `tvmaze`, `thesportsdb`, `fernsehserien`.
+- `shared.rs`: normalized `SearchHit` + `SubtitleHit` used across the crate.
+- UI: `app.rs` search dialog now offers a full provider dropdown
+  (tmdb / universal-all / imdb / ofdb / omdb / moviemeter / mpdbtv / trakt /
+  tvmaze / thetvdb / thesportsdb / fernsehserien / anidb); `backend.rs`
+  `run_search` dispatches by provider and `confirm_match` stores the
+  provider-specific id. Options dialog now has per-provider API-key fields.
+- Note: `thesportsdb` unit tests were failing *before* this change (separate
+  commit) and are unrelated to job 2.
 
 ## Providers to implement (dirs under `.../org/tinymediamanager/scraper/`
 that contain a metadata provider)

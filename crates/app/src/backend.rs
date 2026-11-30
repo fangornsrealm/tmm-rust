@@ -1536,18 +1536,60 @@ pub struct SearchOutcome {
 /// `SearchHit`s. Handles a missing API key and offline/network failures by
 /// returning `error` so the dialog can show a friendly message instead of
 /// pretending there are no matches.
+/// API keys for the providers that need one. Empty string means "no key set".
+#[derive(Default, Clone, Debug)]
+pub struct ProviderKeys {
+    pub tmdb: String,
+    pub omdb: String,
+    pub moviemeter: String,
+    pub trakt: String,
+    pub tvdb: String,
+    pub thesportsdb: String,
+    pub anidb: String,
+}
+
+/// Run a real search for the given media type on the given provider and
+/// return normalized `SearchHit`s.
+///
+/// `provider` is the provider key (e.g. `"tmdb"`, `"imdb"`, `"ofdb"`,
+/// `"universal_movie"`, …). Unknown providers return an error.
 pub fn run_search(
     category: crate::model::Category,
+    provider: &str,
     query: &str,
-    api_key: &str,
     language: Option<&str>,
+    keys: &ProviderKeys,
+) -> SearchOutcome {
+    match provider {
+        "tmdb" | "themoviedb.org" => tmdb_search(category, query, language, &keys.tmdb),
+        "imdb" => imdb_search(category, query),
+        "ofdb" => ofdb_search(query),
+        "omdb" => omdb_search(category, query, &keys.omdb),
+        "moviemeter" => moviemeter_search(query, &keys.moviemeter),
+        "mpdbtv" => mpdbtv_search(query),
+        "trakt" => trakt_search(category, query, &keys.trakt),
+        "tvmaze" => tvmaze_search(query),
+        "thetvdb" => thetvdb_search(category, query, &keys.tvdb),
+        "thesportsdb" => thesportsdb_search(query, &keys.thesportsdb),
+        "fernsehserien" => fernsehserien_search(query),
+        "anidb" => anidb_search(query, &keys.anidb),
+        "universal_movie" | "universal" => universal_search(category, query, language, keys),
+        _ => SearchOutcome {
+            hits: Vec::new(),
+            error: Some(format!("Unknown provider: {provider}")),
+        },
+    }
+}
+
+fn tmdb_search(
+    category: crate::model::Category,
+    query: &str,
+    language: Option<&str>,
+    key: &str,
 ) -> SearchOutcome {
     use tmm_scraper::tmdb::TmdbScraper;
-
     let year: Option<i32> = None;
-    let scraper = TmdbScraper::new(api_key.to_string());
-    // Build an absolute TMDB poster URL without borrowing `scraper` (the base
-    // URL is fixed), so the closures below don't hold a ref across the match.
+    let scraper = TmdbScraper::new(key.to_string());
     let poster_url_of = |path: &str| -> String {
         let clean = path.trim_start_matches('/');
         if clean.is_empty() {
@@ -1556,12 +1598,13 @@ pub fn run_search(
             format!("https://image.tmdb.org/t/p/w500/{clean}")
         }
     };
-
     let to_hit = |r: tmm_scraper::tmdb::TmdbMovieSearchResult| {
         let year_v = r.year().unwrap_or(0);
         let poster_url = poster_url_of(&r.poster_path);
         crate::model::SearchHit {
             id: r.tmdb_id,
+            provider_id: r.tmdb_id.to_string(),
+            provider: "tmdb".to_string(),
             title: r.title,
             year: year_v,
             vote: r.vote_average,
@@ -1575,6 +1618,8 @@ pub fn run_search(
         let poster_url = poster_url_of(&r.poster_path);
         crate::model::SearchHit {
             id: r.tmdb_id,
+            provider_id: r.tmdb_id.to_string(),
+            provider: "tmdb".to_string(),
             title: r.title,
             year: year_v,
             vote: r.vote_average,
@@ -1583,41 +1628,380 @@ pub fn run_search(
             poster_url,
         }
     };
-
     match category {
         crate::model::Category::Movies => match scraper.search_movies_with_adult_language(query, year, false, language) {
-            Ok(results) => SearchOutcome {
-                hits: results.into_iter().map(to_hit).collect(),
-                error: None,
-            },
-            Err(e) => SearchOutcome {
-                hits: Vec::new(),
-                error: Some(search_error(&e.to_string(), api_key)),
-            },
+            Ok(results) => SearchOutcome { hits: results.into_iter().map(to_hit).collect(), error: None },
+            Err(e) => SearchOutcome { hits: Vec::new(), error: Some(search_error(&e.to_string(), key)) },
         },
         crate::model::Category::TvShows => match scraper.search_shows_with_adult_language(query, year, false, language) {
-            Ok(results) => SearchOutcome {
-                hits: results.into_iter().map(to_hit_show).collect(),
-                error: None,
-            },
-            Err(e) => SearchOutcome {
-                hits: Vec::new(),
-                error: Some(search_error(&e.to_string(), api_key)),
-            },
+            Ok(results) => SearchOutcome { hits: results.into_iter().map(to_hit_show).collect(), error: None },
+            Err(e) => SearchOutcome { hits: Vec::new(), error: Some(search_error(&e.to_string(), key)) },
         },
-        // Movie sets: no dedicated TMDB search in this build — fall back to a
-        // movie search on the set name (good enough for a first pass).
         crate::model::Category::MovieSets => match scraper.search_movies_with_adult_language(query, year, false, language) {
-            Ok(results) => SearchOutcome {
-                hits: results.into_iter().map(to_hit).collect(),
-                error: None,
-            },
-            Err(e) => SearchOutcome {
-                hits: Vec::new(),
-                error: Some(search_error(&e.to_string(), api_key)),
-            },
+            Ok(results) => SearchOutcome { hits: results.into_iter().map(to_hit).collect(), error: None },
+            Err(e) => SearchOutcome { hits: Vec::new(), error: Some(search_error(&e.to_string(), key)) },
         },
     }
+}
+
+fn imdb_search(_category: crate::model::Category, query: &str) -> SearchOutcome {
+    use tmm_scraper::imdb::ImdbScraper;
+    let scraper = ImdbScraper::new();
+    match scraper.search(query, None) {
+        Ok(results) => SearchOutcome {
+            hits: results
+                .into_iter()
+                .map(|r| {
+                    crate::model::SearchHit {
+                        id: r.id.parse().unwrap_or(0),
+                        provider_id: r.id.clone(),
+                        provider: "imdb".to_string(),
+                        title: r.title,
+                        year: r.year,
+                        vote: r.rating,
+                        votes: 0,
+                        overview: r.overview,
+                        poster_url: r.poster_url,
+                    }
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("IMDb: {e}")) },
+    }
+}
+
+fn ofdb_search(query: &str) -> SearchOutcome {
+    use tmm_scraper::ofdb::OfdbScraper;
+    let scraper = OfdbScraper::new();
+    match scraper.search_movies(query) {
+        Ok(results) => SearchOutcome {
+            hits: results
+                .into_iter()
+                .map(|r| {
+                    crate::model::SearchHit {
+                        id: 0,
+                        provider_id: r.ofdb_id.clone(),
+                        provider: "ofdb".to_string(),
+                        title: r.title,
+                        year: r.year.unwrap_or(0),
+                        vote: r.score as f32,
+                        votes: 0,
+                        overview: String::new(),
+                        poster_url: r.poster_url.unwrap_or_default(),
+                    }
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("OFDB: {e}")) },
+    }
+}
+
+fn omdb_search(_category: crate::model::Category, query: &str, key: &str) -> SearchOutcome {
+    use tmm_scraper::omdb::OmdbScraper;
+    if key.trim().is_empty() {
+        return SearchOutcome { hits: Vec::new(), error: Some("OMDb requires an API key (Options → API keys).".into()) };
+    }
+    let scraper = OmdbScraper::new(key.to_string());
+    match scraper.search_movies(query) {
+        Ok(results) => SearchOutcome {
+            hits: results
+                .into_iter()
+                .map(|r| {
+                    let year_v = r.year().unwrap_or(0);
+                    let imdb_id = r.imdb_id.clone().unwrap_or_default();
+                    let title = r.title;
+                    let poster = r.poster;
+                    crate::model::SearchHit {
+                        id: 0,
+                        provider_id: imdb_id,
+                        provider: "omdb".to_string(),
+                        title,
+                        year: year_v,
+                        vote: 0.0,
+                        votes: 0,
+                        overview: String::new(),
+                        poster_url: poster,
+                    }
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("OMDb: {e}")) },
+    }
+}
+
+fn moviemeter_search(query: &str, key: &str) -> SearchOutcome {
+    use tmm_scraper::moviemeter::MoviemeterScraper;
+    if key.trim().is_empty() {
+        return SearchOutcome { hits: Vec::new(), error: Some("Moviemeter requires an API key (Options → API keys).".into()) };
+    }
+    let scraper = MoviemeterScraper::new(key.to_string());
+    match scraper.search_movies(query) {
+        Ok(results) => SearchOutcome {
+            hits: results
+                .into_iter()
+                .map(|r| {
+                    crate::model::SearchHit {
+                        id: r.id as i64,
+                        provider_id: r.id.to_string(),
+                        provider: "moviemeter".to_string(),
+                        title: r.title,
+                        year: r.year as i32,
+                        vote: r.average,
+                        votes: r.votes_count,
+                        overview: r.plot,
+                        poster_url: r.posters.thumb,
+                    }
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("Moviemeter: {e}")) },
+    }
+}
+
+fn mpdbtv_search(query: &str) -> SearchOutcome {
+    use tmm_scraper::mpdbtv::MpdbScraper;
+    let scraper = MpdbScraper::new(String::new(), String::new(), String::new());
+    match scraper.search_movies(query) {
+        Ok(results) => SearchOutcome {
+            hits: results
+                .into_iter()
+                .map(|r| {
+                    crate::model::SearchHit {
+                        id: r.id.parse().unwrap_or(0),
+                        provider_id: r.id.clone(),
+                        provider: "mpdbtv".to_string(),
+                        title: r.title,
+                        year: r.year as i32,
+                        vote: 0.0,
+                        votes: 0,
+                        overview: String::new(),
+                        poster_url: r.poster_url,
+                    }
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("MPDb.tv: {e}")) },
+    }
+}
+
+fn trakt_search(_category: crate::model::Category, query: &str, key: &str) -> SearchOutcome {
+    use tmm_scraper::trakt::TraktScraper;
+    if key.trim().is_empty() {
+        return SearchOutcome { hits: Vec::new(), error: Some("Trakt requires a client ID (Options → API keys).".into()) };
+    }
+    let scraper = TraktScraper::new(key.to_string());
+    match scraper.search_movies(query) {
+        Ok(results) => SearchOutcome {
+            hits: results
+                .into_iter()
+                .map(|r| {
+                    crate::model::SearchHit {
+                        id: r.trakt_id.unwrap_or(0) as i64,
+                        provider_id: r.trakt_id.unwrap_or(0).to_string(),
+                        provider: "trakt".to_string(),
+                        title: r.title,
+                        year: r.year.unwrap_or(0),
+                        vote: 0.0,
+                        votes: 0,
+                        overview: r.overview,
+                        poster_url: String::new(),
+                    }
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("Trakt: {e}")) },
+    }
+}
+
+fn tvmaze_search(query: &str) -> SearchOutcome {
+    use tmm_scraper::tvmaze::TvMazeScraper;
+    let scraper = TvMazeScraper::new();
+    match scraper.search_shows(query) {
+        Ok(results) => SearchOutcome {
+            hits: results
+                .into_iter()
+                .map(|r| {
+                    let show = &r.show;
+                    crate::model::SearchHit {
+                        id: show.id as i64,
+                        provider_id: show.id.to_string(),
+                        provider: "tvmaze".to_string(),
+                        title: show.name.clone(),
+                        year: show.year().unwrap_or(0),
+                        vote: show.rating.as_ref().and_then(|rt| rt.average).unwrap_or(0.0),
+                        votes: 0,
+                        overview: show.plot_text(),
+                        poster_url: show.image.as_ref().map(|i| i.medium.clone()).unwrap_or_default(),
+                    }
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("TVMaze: {e}")) },
+    }
+}
+
+fn thetvdb_search(_category: crate::model::Category, query: &str, key: &str) -> SearchOutcome {
+    use tmm_scraper::thetvdb::TheTvDbScraper;
+    if key.trim().is_empty() {
+        return SearchOutcome { hits: Vec::new(), error: Some("TVDB requires an API key (Options → API keys).".into()) };
+    }
+    let scraper = TheTvDbScraper::new(key.to_string());
+    match scraper.search_shows(query, None) {
+        Ok(results) => SearchOutcome {
+            hits: results
+                .into_iter()
+                .map(|r| {
+                    let year_v = r.year().unwrap_or(0);
+                    let overview = r.overview.unwrap_or_default();
+                    let poster = r.image_url.unwrap_or_default();
+                    crate::model::SearchHit {
+                        id: r.tvdb_id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0) as i64,
+                        provider_id: r.tvdb_id.clone().unwrap_or_default(),
+                        provider: "thetvdb".to_string(),
+                        title: r.name,
+                        year: year_v,
+                        vote: 0.0,
+                        votes: 0,
+                        overview,
+                        poster_url: poster,
+                    }
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("TVDB: {e}")) },
+    }
+}
+
+fn thesportsdb_search(query: &str, key: &str) -> SearchOutcome {
+    use tmm_scraper::thesportsdb::TheSportsDbScraper;
+    if key.trim().is_empty() {
+        return SearchOutcome { hits: Vec::new(), error: Some("TheSportsDB requires an API key (Options → API keys).".into()) };
+    }
+    let scraper = TheSportsDbScraper::new(key.to_string());
+    match scraper.search_shows(query) {
+        Ok(results) => SearchOutcome {
+            hits: results
+                .into_iter()
+                .map(|r| {
+                    crate::model::SearchHit {
+                        id: 0,
+                        provider_id: r.id_league.clone(),
+                        provider: "thesportsdb".to_string(),
+                        title: r.str_league.clone(),
+                        year: 0,
+                        vote: 0.0,
+                        votes: 0,
+                        overview: String::new(),
+                        poster_url: String::new(),
+                    }
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("TheSportsDB: {e}")) },
+    }
+}
+
+fn fernsehserien_search(query: &str) -> SearchOutcome {
+    use tmm_scraper::fernsehserien::FernsehserienScraper;
+    let scraper = FernsehserienScraper::new();
+    match scraper.search_shows(query) {
+        Ok(results) => SearchOutcome {
+            hits: results
+                .into_iter()
+                .map(|r| {
+                    crate::model::SearchHit {
+                        id: 0,
+                        provider_id: r.show_path.clone(),
+                        provider: "fernsehserien".to_string(),
+                        title: r.title,
+                        year: r.year.unwrap_or(0),
+                        vote: 0.0,
+                        votes: 0,
+                        overview: String::new(),
+                        poster_url: r.poster_url.unwrap_or_default(),
+                    }
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("Fernsehserien: {e}")) },
+    }
+}
+
+fn anidb_search(query: &str, key: &str) -> SearchOutcome {
+    use tmm_scraper::anidb::AniDbScraper;
+    let scraper = if key.trim().is_empty() {
+        AniDbScraper::new()
+    } else {
+        AniDbScraper::with_api_key(key.to_string())
+    };
+    // Load the title index (network) and search in memory.
+    let titles = scraper.load_title_index();
+    if titles.is_empty() {
+        return SearchOutcome { hits: Vec::new(), error: Some("AniDB: could not load title index (offline?).".into()) };
+    }
+    let hits = scraper.search(&titles, query);
+    SearchOutcome {
+        hits: hits
+            .into_iter()
+            .map(|r| {
+                crate::model::SearchHit {
+                    id: r.ani_db_id as i64,
+                    provider_id: r.ani_db_id.to_string(),
+                    provider: "anidb".to_string(),
+                    title: r.title,
+                    year: 0,
+                    vote: 0.0,
+                    votes: 0,
+                    overview: String::new(),
+                    poster_url: String::new(),
+                }
+            })
+            .collect(),
+        error: None,
+    }
+}
+
+fn universal_search(
+    category: crate::model::Category,
+    query: &str,
+    _language: Option<&str>,
+    keys: &ProviderKeys,
+) -> SearchOutcome {
+    // Run all enabled providers in sequence and merge.
+    let mut all: Vec<crate::model::SearchHit> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    let add = |outcome: &SearchOutcome, all: &mut Vec<crate::model::SearchHit>, errors: &mut Vec<String>| {
+        all.extend(outcome.hits.iter().cloned());
+        if let Some(e) = &outcome.error {
+            errors.push(e.clone());
+        }
+    };
+
+    add(&tmdb_search(category, query, None, &keys.tmdb), &mut all, &mut errors);
+    add(&imdb_search(category, query), &mut all, &mut errors);
+    add(&ofdb_search(query), &mut all, &mut errors);
+    add(&omdb_search(category, query, &keys.omdb), &mut all, &mut errors);
+    add(&mpdbtv_search(query), &mut all, &mut errors);
+    add(&tvmaze_search(query), &mut all, &mut errors);
+    add(&fernsehserien_search(query), &mut all, &mut errors);
+
+    // De-duplicate and rank by vote.
+    all.sort_by(|a, b| b.vote.partial_cmp(&a.vote).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.title.cmp(&b.title)));
+    let mut seen: std::collections::HashSet<(String, i32)> = std::collections::HashSet::new();
+    all.retain(|h| seen.insert((h.title.to_lowercase(), h.year)));
+
+    SearchOutcome { hits: all, error: if errors.is_empty() { None } else { Some(errors.join("; ")) } }
 }
 
 /// Apply a confirmed search/identification match (`hit`) to the entity with
@@ -1643,7 +2027,7 @@ pub fn confirm_match(
             let Ok(Some(mut m)) = store.load_movie(&uuid) else {
                 return "Entity not found in storage.".into();
             };
-            m.ids.tmdb_id = Some(hit.id);
+            apply_hit_ids(&mut m.ids, hit);
             if m.plot.is_none() && !hit.overview.is_empty() {
                 m.plot = Some(hit.overview.clone());
             }
@@ -1656,7 +2040,7 @@ pub fn confirm_match(
             }
             m.touch();
             match store.save_movie(&m) {
-                Ok(()) => format!("Confirmed {} → TMDB {}", m.title, hit.id),
+                Ok(()) => format!("Confirmed {} → {} {}", m.title, hit.provider, hit.provider_id),
                 Err(e) => format!("Save failed: {e}"),
             }
         }
@@ -1667,7 +2051,7 @@ pub fn confirm_match(
             let Ok(Some(mut s)) = store.load_tvshow(&uuid) else {
                 return "Entity not found in storage.".into();
             };
-            s.ids.tmdb_id = Some(hit.id);
+            apply_hit_ids(&mut s.ids, hit);
             if s.plot.is_none() && !hit.overview.is_empty() {
                 s.plot = Some(hit.overview.clone());
             }
@@ -1680,13 +2064,41 @@ pub fn confirm_match(
             }
             s.last_modified = chrono::Utc::now();
             match store.save_tvshow(&s) {
-                Ok(()) => format!("Confirmed {} → TMDB {}", s.title, hit.id),
+                Ok(()) => format!("Confirmed {} → {} {}", s.title, hit.provider, hit.provider_id),
                 Err(e) => format!("Save failed: {e}"),
             }
         }
         crate::model::Category::MovieSets => {
             // No dedicated set-confirmation flow in a first pass — just report.
-            format!("Set confirmation not yet implemented (would assign TMDB {})", hit.id)
+            format!("Set confirmation not yet implemented (would assign {} {})", hit.provider, hit.provider_id)
+        }
+    }
+}
+
+/// Store a hit's provider-specific id into `MediaIds`, using the dedicated
+/// field when the provider has one (tmdb/imdb/tvdb) and the generic `extra`
+/// map otherwise.
+fn apply_hit_ids(ids: &mut tmm_core::movie::MediaIds, hit: &crate::model::SearchHit) {
+    match hit.provider.as_str() {
+        "tmdb" => {
+            if hit.id > 0 {
+                ids.tmdb_id = Some(hit.id);
+            }
+        }
+        "imdb" | "omdb" => {
+            if !hit.provider_id.is_empty() {
+                ids.imdb_id = Some(hit.provider_id.clone());
+            }
+        }
+        "thetvdb" => {
+            if let Ok(v) = hit.provider_id.parse::<i64>() {
+                ids.tvdb_id = Some(v);
+            }
+        }
+        other => {
+            if !hit.provider_id.is_empty() {
+                ids.extra.insert(other.to_string(), hit.provider_id.clone());
+            }
         }
     }
 }

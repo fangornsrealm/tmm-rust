@@ -255,8 +255,17 @@ pub struct Rating {
 /// poster, title and overview rendered on the right.
 #[derive(Clone, PartialEq)]
 pub struct SearchHit {
-    /// Provider id (e.g. the TMDB numeric id).
+    /// Provider id (e.g. the TMDB numeric id). Kept as the legacy numeric id
+    /// for providers that expose one; for providers whose id is a string the
+    /// value is the numeric part (or 0) and the string form lives in
+    /// `provider_id`.
     pub id: i64,
+    /// The provider's own id for this hit, in the provider's native form
+    /// (e.g. `tt0111161` for IMDb, `4598` for AniDB). Populated by the new
+    /// multi-provider dispatch.
+    pub provider_id: String,
+    /// Which provider produced this hit (`tmdb`, `imdb`, `ofdb`, …).
+    pub provider: String,
     pub title: String,
     /// Release year (0 if unknown).
     pub year: i32,
