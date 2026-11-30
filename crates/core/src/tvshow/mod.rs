@@ -1,9 +1,9 @@
 //! TvShow entity module
 
-use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use uuid::Uuid;
 
 /// External provider identifiers for a TV show (IMDb, TMDB, TVDB).
 ///
@@ -34,7 +34,7 @@ pub enum AiredStatus {
 }
 
 /// A season of a TV show. New fields default so old JSON stays loadable.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Season {
     pub season_number: u32,
     pub episode_count: u32,
@@ -366,9 +366,9 @@ impl TvShow {
     }
 }
 
+use crate::nfo::parse_nfo_date;
 /// NFO parse/serialize errors (shared with the movie NFO module).
 pub use crate::nfo::NfoError;
-use crate::nfo::parse_nfo_date;
 
 /// Parse a Kodi `<episodedetails>` NFO document into an [`Episode`].
 pub fn parse_episode_nfo(content: &str) -> Result<Episode, NfoError> {
@@ -384,7 +384,15 @@ pub fn parse_episode_nfo(content: &str) -> Result<Episode, NfoError> {
     };
 
     #[derive(PartialEq, Eq)]
-    enum T { None, Title, Plot, Season, Episode, Aired, RatingValue }
+    enum T {
+        None,
+        Title,
+        Plot,
+        Season,
+        Episode,
+        Aired,
+        RatingValue,
+    }
 
     let mut t = T::None;
 
@@ -402,7 +410,7 @@ pub fn parse_episode_nfo(content: &str) -> Result<Episode, NfoError> {
                         if let Ok(v) = text.parse::<f32>() {
                             ep.rating = Some(Rating::new("NFO", v));
                         }
-                    },
+                    }
                     T::None => {}
                 }
             }
@@ -428,8 +436,12 @@ pub fn parse_episode_nfo(content: &str) -> Result<Episode, NfoError> {
             }
             Ok(quick_xml::events::Event::End(e)) => {
                 let n = e.local_name().into_inner();
-                if n == b"episodedetails" { break; }
-                if n == b"rating" { t = T::None; }
+                if n == b"episodedetails" {
+                    break;
+                }
+                if n == b"rating" {
+                    t = T::None;
+                }
             }
             Ok(quick_xml::events::Event::Eof) => break,
             Err(err) => return Err(NfoError::Xml(err)),
