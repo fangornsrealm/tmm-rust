@@ -33,6 +33,31 @@ impl Category {
     }
 }
 
+/// Job 10: the sortable columns of the main list.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SortField {
+    Name,
+    /// Release year (movies/sets) / air date (shows & episodes).
+    Year,
+    /// Metadata availability bits (NFO, artwork, …).
+    Metadata,
+}
+
+impl SortField {
+    pub fn label(self) -> &'static str {
+        match self {
+            SortField::Name => "Name",
+            SortField::Year => "Year",
+            SortField::Metadata => "Metadata",
+        }
+    }
+
+    /// All sortable columns, in display order.
+    pub fn all() -> &'static [SortField] {
+        &[SortField::Name, SortField::Year, SortField::Metadata]
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PanelTab {
     Details,

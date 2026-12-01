@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use egui::{Color32, Rounding};
 
-use crate::model::{Category, PanelTab, Row};
+use crate::model::{Category, PanelTab, Row, SortField};
 
 /// All user-configurable settings (Options panel).  Persisted as
 /// `settings.json` inside the data directory, so state such as the
@@ -232,6 +232,10 @@ pub struct App {
     /// `members`/`member_details`), shown in the Details pane.
     pub sel_member: Option<usize>,
     pub multi: HashSet<u64>,
+    /// Job 10: which column the main list is sorted by.
+    pub list_sort: SortField,
+    /// Job 10: ascending (false) or descending sort direction.
+    pub list_sort_asc: bool,
     pub search: String,
     pub filter: String,
     pub status: String,
@@ -331,6 +335,8 @@ impl App {
             sel_episode: None,
             sel_member: None,
             multi: HashSet::new(),
+            list_sort: SortField::Name,
+            list_sort_asc: true,
             search: String::new(),
             filter: "All".into(),
             status: "Ready.".into(),
@@ -395,13 +401,18 @@ impl App {
 
     pub fn visible_rows(&self) -> Vec<Row> {
         let q = self.search.trim().to_lowercase();
-        self.rows
+        let mut rows: Vec<Row> = self
+            .rows
             .iter()
             .filter(|r| r.category == self.category)
             .filter(|r| q.is_empty() || r.title.to_lowercase().contains(&q))
             .cloned()
-            .collect()
+            .collect();
+        // Job 10: sort by the selected column (Name by default).
+        sort_rows(&mut rows, self.list_sort, self.list_sort_asc);
+        rows
     }
+
 
     pub fn selected_row(&self) -> Option<&Row> {
         self.rows.iter().find(|r| r.id == self.selected)
@@ -719,6 +730,69 @@ fn art_box_img(
             }
         }
     }
+}
+
+/// Job 10: sort the main list in place by the chosen column.
+/// The primary key is the selected column; the secondary is the title
+/// (a stable, sensible order when the primary keys are equal).
+pub fn sort_rows(rows: &mut [Row], field: SortField, asc: bool) {
+    let cmp = |a: &Row, b: &Row| -> std::cmp::Ordering {
+        let c = match field {
+            SortField::Name => {
+                let ka = a.sort_title.to_lowercase();
+                let kb = b.sort_title.to_lowercase();
+                ka.cmp(&kb).then_with(|| a.year.unwrap_or(0).cmp(&b.year.unwrap_or(0)))
+            }
+            SortField::Year => {
+                let ya = a.year.unwrap_or(0) as i64;
+                let yb = b.year.unwrap_or(0) as i64;
+                ya.cmp(&yb).then_with(|| {
+                    let ka = a.sort_title.to_lowercase();
+                    let kb = b.sort_title.to_lowercase();
+                    ka.cmp(&kb)
+                })
+            }
+            SortField::Metadata => metadata_bits(a).cmp(&metadata_bits(b)).then_with(|| {
+                let ka = a.sort_title.to_lowercase();
+                let kb = b.sort_title.to_lowercase();
+                ka.cmp(&kb)
+            }),
+        };
+        if asc {
+            c
+        } else {
+            c.reverse()
+        }
+    };
+    rows.sort_by(cmp);
+}
+
+/// Job 10: metadata-availability score for a row (0..7): how many of
+/// plot / year / external-id / artwork / crew / ratings / genres are present.
+pub fn metadata_bits(r: &Row) -> u8 {
+    let mut bits = 0u8;
+    if !r.plot.is_empty() {
+        bits += 1;
+    }
+    if r.year.is_some() {
+        bits += 1;
+    }
+    if !r.external_id.is_empty() {
+        bits += 1;
+    }
+    if r.artwork.iter().any(|a| !a.path.is_empty()) {
+        bits += 1;
+    }
+    if !r.crew.is_empty() {
+        bits += 1;
+    }
+    if !r.ratings.is_empty() {
+        bits += 1;
+    }
+    if !r.genres.is_empty() {
+        bits += 1;
+    }
+    bits
 }
 
 /// A small square avatar (actor head-shot) drawn into `side`×`side`,
@@ -1299,7 +1373,14 @@ fn tree_movies(ui: &mut egui::Ui, app: &mut App) {
     egui::ScrollArea::vertical().id_source("tree_movies").auto_shrink([false, false]).show(ui, |ui| {
         for (i, r) in rows.iter().enumerate() {
             let sel = app.multi.contains(&r.id) || app.selected == r.id;
-            let tail = format!("{} · {}", r.year.map(|y| y.to_string()).unwrap_or_default(), r.certification);
+            // Job 10: year + certification + metadata-availability count
+            // (0..7) so the "bits" column is visible per row.
+            let tail = format!(
+                "{} · {} · {} bits",
+                r.year.map(|y| y.to_string()).unwrap_or_default(),
+                r.certification,
+                metadata_bits(r)
+            );
             if tree_row_id(ui, ui.id().with("movie_row").with(i), 0, false, false, sel, r.title.as_str(), &tail, None).0 {
                 if ctrl {
                     if app.multi.contains(&r.id) {
@@ -2429,6 +2510,55 @@ fn list_pane(ui: &mut egui::Ui, app: &mut App) {
         });
     });
     let n = app.visible_rows().len();
+    // Job 10: sortable column headers (Name / Year / Metadata). Clicking a
+    // column sorts the list by it; clicking the active column toggles the
+    // direction. An arrow marks the current sort column + direction.
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        for col in SortField::all() {
+            let col = *col;
+            let active = app.list_sort == col;
+            let arrow = if active { (app.list_sort_asc, " ↑") } else { (true, "") };
+            let label = if active {
+                format!("{}{}", col.label(), if arrow.0 { arrow.1 } else { " ↓" })
+            } else {
+                col.label().to_string()
+            };
+            let mut txt = egui::RichText::new(label)
+                .size(11.0)
+                .color(if active { ACCENT } else { TEXT_DIM });
+            if active {
+                txt = txt.strong();
+            }
+            if ui
+                .add(egui::Button::new(txt).fill(if active { PANEL_HI } else { Color32::TRANSPARENT }))
+                .clicked()
+            {
+                if app.list_sort == col {
+                    app.list_sort_asc = !app.list_sort_asc;
+                } else {
+                    app.list_sort = col;
+                    app.list_sort_asc = true;
+                }
+            }
+            ui.add_space(4.0);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "sorted by {} ({})",
+                        app.list_sort.label(),
+                        if app.list_sort_asc { "asc" } else { "desc" }
+                    ))
+                    .color(TEXT_DIM)
+                    .size(10.0)
+                    .monospace(),
+                )
+                .wrap_mode(egui::TextWrapMode::Truncate),
+            );
+        });
+    });
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let all = app.visible_rows().iter().all(|r| app.multi.contains(&r.id));
@@ -2462,5 +2592,105 @@ fn list_pane(ui: &mut egui::Ui, app: &mut App) {
         Category::Movies => tree_movies(ui, app),
         Category::TvShows => tree_tv(ui, app),
         Category::MovieSets => tree_sets(ui, app),
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+
+    fn row(title: &str, year: Option<i32>, bits: u8) -> Row {
+        let mut r = Row::default_for(Category::Movies, title, title.len() as u64);
+        r.sort_title = title.to_lowercase();
+        r.year = year;
+        // populate `bits` of the 7 metadata dimensions so metadata_bits == bits
+        let names = ["A", "B", "C", "D", "E", "F", "G"];
+        for i in 0..bits {
+            match i {
+                0 => r.plot = format!("plot{i}"),
+                1 => r.year = Some(2000 + i as i32),
+                2 => r.external_id = format!("id{i}"),
+                3 => r.artwork.push(crate::model::Artwork {
+                    label: "POSTER".into(),
+                    dimensions: "-".into(),
+                    language: String::new(),
+                    path: format!("/x{i}.jpg"),
+                }),
+                4 => r.crew.push(crate::model::CrewMember {
+                    name: format!("crew{i}"),
+                    role: "Actor".into(),
+                }),
+                5 => r.ratings.push(crate::model::Rating {
+                    source: "tmdb".into(),
+                    value: 8.0,
+                    votes: None,
+                    user: false,
+                }),
+                6 => r.genres.push(format!("genre{i}")),
+                _ => unreachable!(),
+            }
+        }
+        let _ = names;
+        r
+    }
+
+    #[test]
+    fn sort_by_name_ascending_default() {
+        let mut rows = vec![
+            row("Charlie", None, 0),
+            row("alpha", None, 0),
+            row("Bravo", None, 0),
+        ];
+        sort_rows(&mut rows, SortField::Name, true);
+        let titles: Vec<_> = rows.iter().map(|r| r.title.clone()).collect();
+        assert_eq!(titles, vec!["alpha", "Bravo", "Charlie"]);
+    }
+
+    #[test]
+    fn sort_by_name_descending() {
+        let mut rows = vec![
+            row("alpha", None, 0),
+            row("Bravo", None, 0),
+            row("Charlie", None, 0),
+        ];
+        sort_rows(&mut rows, SortField::Name, false);
+        let titles: Vec<_> = rows.iter().map(|r| r.title.clone()).collect();
+        assert_eq!(titles, vec!["Charlie", "Bravo", "alpha"]);
+    }
+
+    #[test]
+    fn sort_by_year() {
+        let mut rows = vec![
+            row("Old", Some(1990), 0),
+            row("New", Some(2020), 0),
+            row("Mid", Some(2005), 0),
+        ];
+        sort_rows(&mut rows, SortField::Year, true);
+        let years: Vec<_> = rows.iter().map(|r| r.year).collect();
+        assert_eq!(years, vec![Some(1990), Some(2005), Some(2020)]);
+        sort_rows(&mut rows, SortField::Year, false);
+        let years: Vec<_> = rows.iter().map(|r| r.year).collect();
+        assert_eq!(years, vec![Some(2020), Some(2005), Some(1990)]);
+    }
+
+    #[test]
+    fn sort_by_metadata_bits() {
+        let mut rows = vec![row("Poor", Some(2000), 1), row("Rich", Some(2000), 6), row("Mid", Some(2000), 3)];
+        sort_rows(&mut rows, SortField::Metadata, true);
+        // ascending: fewest bits first
+        assert!(metadata_bits(&rows[0]) < metadata_bits(&rows[1]));
+        assert!(metadata_bits(&rows[1]) < metadata_bits(&rows[2]));
+        sort_rows(&mut rows, SortField::Metadata, false);
+        assert!(metadata_bits(&rows[0]) > metadata_bits(&rows[1]));
+    }
+
+    #[test]
+    fn metadata_bits_counts_dimensions() {
+        let mut r = Row::default_for(Category::Movies, "x", 1);
+        assert_eq!(metadata_bits(&r), 0);
+        r.plot = "p".into();
+        assert_eq!(metadata_bits(&r), 1);
+        r.year = Some(1999);
+        assert_eq!(metadata_bits(&r), 2);
     }
 }

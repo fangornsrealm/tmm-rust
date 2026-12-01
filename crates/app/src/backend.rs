@@ -1538,7 +1538,9 @@ pub fn core_show_to_row(s: &TvShow, files: &HashMap<Uuid, CoreMediaFile>) -> Row
     r.genres = s.genres.clone();
 
     // Seasons / episodes for the tree UI (Row::seasons).
-    for season in &s.seasons {
+    let mut seasons: Vec<&tmm_core::tvshow::Season> = s.seasons.iter().collect();
+    seasons.sort_by_key(|x| x.season_number);
+    for season in seasons {
         let mut eps: Vec<crate::model::Episode> = Vec::new();
         let mut details: Vec<crate::model::EpisodeDetail> = Vec::new();
         let mut season_eps = s
