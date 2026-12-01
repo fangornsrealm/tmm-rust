@@ -259,6 +259,10 @@ pub struct Row {
     pub episode_details: Vec<Vec<EpisodeDetail>>,
     /// Movie sets only: per-member details, parallel to `members`.
     pub member_details: Vec<SetMemberDetail>,
+    /// Job 12: characterart (person head-shots), keyed by the person's
+    /// lower-cased name → image path. Rendered on the Cast tab for the names
+    /// that have an image (the rest fall back to an initials placeholder).
+    pub characterart: std::collections::HashMap<String, String>,
 }
 
 /// Details of one movie inside a Movie set (the same metadata as a standalone
@@ -308,6 +312,7 @@ impl Row {
             genres: Vec::new(),
             episode_details: Vec::new(),
             member_details: Vec::new(),
+            characterart: std::collections::HashMap::new(),
         }
     }
 }

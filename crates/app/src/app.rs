@@ -1229,24 +1229,11 @@ fn view_cast(ui: &mut egui::Ui, app: &mut App, r: &Row) {
         ui.add(egui::Label::new(egui::RichText::new("No cast / crew data for this entry.").color(TEXT_DIM)));
         return;
     }
-    // Actor head-shots are stored as CHARACTERART named after the person.
-    let actor_art: std::collections::HashMap<String, String> = r
-        .artwork
-        .iter()
-        .filter(|a| a.label == "CHARACTERART" && !a.path.is_empty())
-        .map(|a| {
-            let n = a
-                .path
-                .rsplit('/')
-                .next()
-                .unwrap_or("")
-                .rsplit('.')
-                .next()
-                .unwrap_or("")
-                .replace('_', " ");
-            (n.to_lowercase(), a.path.clone())
-        })
-        .collect();
+    // Job 12: characterart (person head-shots) come from the dedicated
+    // `characterart` map (populated from the CHARACTERART media files),
+    // keyed by the lower-cased person name.
+    let actor_art: std::collections::HashMap<String, String> =
+        r.characterart.clone();
     egui::ScrollArea::vertical().id_source("cast_list").auto_shrink([true, false]).show(ui, |ui| {
         for (i, (name, role)) in crew.iter().enumerate() {
             if i > 0 {

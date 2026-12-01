@@ -1227,6 +1227,7 @@ pub fn movie_to_row(m: &Movie, files: &HashMap<Uuid, MediaFile>) -> Row {
         });
     }
     r.genres = m.genres.clone();
+    // (Legacy path — characterart is populated on the core display path.)
     r
 }
 
@@ -1405,10 +1406,42 @@ pub fn core_movie_to_row(m: &Movie, files: &HashMap<Uuid, CoreMediaFile>) -> Row
         });
     }
     r.genres = m.genres.clone();
+    // Job 12: characterart (person head-shots) for the Cast tab.
+    r.characterart = collect_characterart(&m.media_files, files);
     r
 }
 
 use crate::model::FlagState;
+
+/// Job 12: build the `characterart` name→path map for a row from the
+/// CHARACTERART media files (the person's name is the file's stem, e.g.
+/// `.actors/John_Doe.jpg` → "john doe"). Returns a map keyed by the
+/// lower-cased person name.
+fn collect_characterart(
+    media_files: &[Uuid],
+    files: &HashMap<Uuid, CoreMediaFile>,
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for fid in media_files {
+        let Some(f) = files.get(fid) else {
+            continue;
+        };
+        if !f.file_type.eq_ignore_ascii_case("CHARACTERART") {
+            continue;
+        }
+        let Some(stem) = std::path::Path::new(&f.path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
+        let name = stem.replace('_', " ").to_lowercase();
+        if !name.is_empty() {
+            out.insert(name, f.path.clone());
+        }
+    }
+    out
+}
 
 /// Per-episode availability flags, as shown on the right of each video row
 /// in the episode list: NFO file, artwork next to the video, a separate
@@ -1643,6 +1676,8 @@ pub fn core_show_to_row(s: &TvShow, files: &HashMap<Uuid, CoreMediaFile>) -> Row
             }
         }
     }
+    // Job 12: characterart (person head-shots) for the Cast tab.
+    r.characterart = collect_characterart(&s.media_files, files);
     r
 }
 
@@ -3185,6 +3220,33 @@ mod tests {
         assert!(
             !labels.iter().any(|l| l.eq_ignore_ascii_case("CHARACTERART")),
             "CHARACTERART must NOT be in artwork (Job 4): {labels:?}"
+        );
+    }
+
+    /// Job 12: a movie's CHARACTERART files must be collected into the row's
+    /// `characterart` map, keyed by the person's lower-cased name (the file
+    /// stem with underscores → spaces), so the Cast tab can render the
+    /// head-shot for that name.
+    #[test]
+    fn movie_row_collects_characterart_for_cast() {
+        let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+        let mut actor = CoreMediaFile::new(std::path::PathBuf::from("/tmp/fake/.actors/John_Doe.jpg"));
+        actor.file_type = "CHARACTERART".into();
+        actor.path = "/tmp/fake/.actors/John_Doe.jpg".into();
+        let actor_id = actor.id;
+        files.insert(actor_id, actor);
+
+        let mut m = Movie::new();
+        m.title = "Test Movie".into();
+        m.media_files = vec![actor_id];
+
+        let row = core_movie_to_row(&m, &files);
+        // Keyed by lower-cased "john doe" (stem "John_Doe" → spaces).
+        assert_eq!(
+            row.characterart.get("john doe").map(String::as_str),
+            Some("/tmp/fake/.actors/John_Doe.jpg"),
+            "characterart for 'john doe' missing: {:?}",
+            row.characterart
         );
     }
 
