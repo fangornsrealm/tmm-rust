@@ -126,6 +126,7 @@ impl TmdbScraper {
             .map_err(TmdbError::Http)?
             .text()
             .map_err(TmdbError::Http)?;
+        check_tmdb_success(&json)?;
         parse_search(&json)
     }
 
@@ -139,6 +140,7 @@ impl TmdbScraper {
             .map_err(TmdbError::Http)?
             .text()
             .map_err(TmdbError::Http)?;
+        check_tmdb_success(&json)?;
         parse_details(&json)
     }
 
@@ -154,6 +156,7 @@ impl TmdbScraper {
             .map_err(TmdbError::Http)?
             .text()
             .map_err(TmdbError::Http)?;
+        check_tmdb_success(&json)?;
         parse_collection(&json)
     }
 
@@ -386,6 +389,22 @@ impl TmdbScraper {
         }
         Ok(saved)
     }
+}
+
+/// TMDB answers HTTP 200 with a `{"success":false,...}` body for bad keys,
+/// rate limits and other server errors. Surface that as a `TmdbError::Api`
+/// instead of letting the parser fail opaquely (or silently return no hits).
+fn check_tmdb_success(json: &str) -> TmdbResult<()> {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(json) {
+        if v.get("success").and_then(|s| s.as_bool()) == Some(false) {
+            let msg = v
+                .get("status_message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("unknown TMDB error");
+            return Err(TmdbError::Api(msg.to_string()));
+        }
+    }
+    Ok(())
 }
 
 /// The poster with the largest width (best quality), or `None`.
@@ -813,6 +832,22 @@ mod tests {
         assert_eq!(c.release_date, "2010-07-15");
         assert_eq!(c.poster_path, "/poster.jpg");
         assert_eq!(c.backdrop_path, "/fanart.jpg");
+    }
+
+    /// Job 7: a TMDB `{"success":false,...}` body (bad key / rate limit)
+    /// must surface as a clear `TmdbError::Api` — not as a parse failure or
+    /// a silent "no results".
+    #[test]
+    fn tmdb_error_body_is_rejected() {
+        let bad = r#"{"success":false,"status_code":7,"status_message":"Invalid API key"}"#;
+        assert!(matches!(
+            check_tmdb_success(bad),
+            Err(TmdbError::Api(m)) if m.contains("Invalid API key")
+        ));
+        let good = r#"{"page":1,"results":[]}"#;
+        assert!(check_tmdb_success(good).is_ok());
+        let non_json = "not json";
+        assert!(check_tmdb_success(non_json).is_ok());
     }
 
     #[test]

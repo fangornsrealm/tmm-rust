@@ -307,10 +307,6 @@ pub struct App {
     pub search_selected: Option<usize>,
     /// Error text from the last search (no key / offline / …).
     pub search_error: Option<String>,
-    /// True while a search request is in flight (kept for the status text).
-    pub search_busy: bool,
-    /// Whether the dialog should force a search on the next frame.
-    pub search_auto: bool,
     /// Which queue entries have a confirmed match, keyed by the queue
     /// entry's Row id. Used by the Back button to restore the previously
     /// confirmed hit, and by the footer to render the "confirmed" state.
@@ -393,8 +389,6 @@ impl App {
             search_hits: Vec::new(),
             search_selected: None,
             search_error: None,
-            search_busy: false,
-            search_auto: false,
             search_confirmed: std::collections::HashMap::new(),
         }
     }
@@ -444,13 +438,22 @@ impl App {
             self.status = "Search & Identify: nothing selected in this category.".into();
             return;
         }
+        // Prefill the dialog's scraper + language from the Options panel so
+        // the search runs with the user's configured source and language.
+        self.search_scraper = match self.opt_source.trim().to_lowercase().as_str() {
+            "tmdb" | "themoviedb.org" | "" => "themoviedb.org".into(),
+            "imdb" => "imdb".into(),
+            "tvdb" => "thetvdb".into(),
+            other => other.to_string(),
+        };
+        let lang = self.opt_language.trim().to_lowercase();
+        self.search_language = if lang.is_empty() { "en".into() } else { lang };
         self.search_queue = ids;
         self.search_index = 0;
         self.search_selected = None;
         self.search_error = None;
         self.search_confirmed.clear();
         self.load_search_item();
-        self.search_auto = true; // fire the initial search on first frame
         self.search_open = true;
         self.status = "Search & Identify: search started.".into();
     }
@@ -555,7 +558,8 @@ impl App {
             None => (String::new(), self.category, 0),
         };
         let sd = self.storage_dir.clone();
-        let msg = crate::backend::confirm_match(cat, &uuid, &h, &sd);
+        let key = self.opt_tmdb_key.clone();
+        let msg = crate::backend::confirm_match(cat, &uuid, &h, &key, &sd);
         // Remember the confirmed hit for this entry so Back can restore it.
         self.search_confirmed.insert(rid, i);
         // Reflect the confirmed match in the in-memory row immediately (the
@@ -1885,26 +1889,16 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
     let is_multi = app.search_queue.len() > 1;
     let pos = (app.search_index + 1).to_string();
 
-    // On the first frame after opening, fire the initial search (the
-    // original code searches with default values on open).
-    if app.search_auto {
-        app.search_auto = false;
-        app.run_search_now();
-    }
-
-    // Enter anywhere (query box, combobox, or the dialog window) triggers
-    // the search with the chosen scraper + language. `key_pressed` is
-    // true on the frame the key went down, so the TextEdit does not swallow
-    // the Enter press.
-    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        app.run_search_now();
-    }
-
     egui::Window::new(format!("Search & Identify  ({}/{}{})", pos, app.search_queue.len(), if is_multi { " — multiple entries" } else { "" }))
         .min_size(egui::vec2(720.0, 0.0))
         .resizable(true)
         .collapsible(false)
         .show(ctx_of(ui), |ui| {
+            // Enter anywhere (query box, combobox, or the dialog window)
+            // triggers a search with the chosen scraper + language.
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                app.run_search_now();
+            }
             // ── top row: the path the entry is stored at ──────────────
             let path = app.search_current_row().map(|r| r.file_path.clone()).unwrap_or_default();
             ui.horizontal(|ui| {

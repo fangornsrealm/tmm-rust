@@ -1,7 +1,5 @@
 # Todo
 
-Job 7. The Search Window is editable, but neither pressing enter in the text box nor clicking the search button triggers a Search with the selected scraper and language. Also it does not search an unassigned movie with missing Artwork, NFO, release date, director, actors, ... All it was is the mediainfo data. Implement that that is not sufficient not to start a search. And implement the proper actions when the user is done editing and wants to search.
-
 Job 10. Make the list of movies/Tvshows/MovieSets sorted by name by default (Seasons and Episodes of TvShows should be sorted numerically by Season / Episode ID). Introduce columns with release year / air date and the metadata availability bits. Make the entries sortable by each column.
 
 Job 12. The Characterart should be displayed in the Cast tab for the names we have an image.

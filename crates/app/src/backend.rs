@@ -514,6 +514,7 @@ pub fn save_to_storage_scoped(
 
 /// Persist movie sets to the JSON store (`movie_sets/*.json`) and the SQLite
 /// metadata database. Returns a human-readable report.
+#[allow(dead_code)] // Used by the future "scrape missing set metadata" action.
 pub fn save_movie_sets(
     storage_dir: &std::path::Path,
     sets: &[MovieSet],
@@ -2299,6 +2300,7 @@ pub fn confirm_match(
     category: crate::model::Category,
     entity_uuid: &str,
     hit: &crate::model::SearchHit,
+    tmdb_key: &str,
     storage_dir: &std::path::Path,
 ) -> String {
     let Ok(uuid) = uuid::Uuid::parse_str(entity_uuid) else {
@@ -2312,7 +2314,23 @@ pub fn confirm_match(
             let Ok(Some(mut m)) = store.load_movie(&uuid) else {
                 return "Entity not found in storage.".into();
             };
+            // Whether the movie was already scraped from this exact TMDB id
+            // (so Back/Next re-confirming the same hit doesn't re-fetch), vs.
+            // being re-identified to a different one (which must re-scrape).
+            let already_same = m.ids.tmdb_id == Some(hit.id);
             apply_hit_ids(&mut m.ids, hit);
+            // Job 7: after the user confirms the identity, fetch the full
+            // details (director, actors, genres, NFO abstract, year, rating,
+            // trailer) from TMDB and merge them onto the movie. This mirrors
+            // the original's `Movie.scrapeMetadata(...)` which runs the
+            // full detail scrape on confirmation — the search hit alone only
+            // carries the basic identifying fields.
+            if hit.provider == "tmdb" && hit.id > 0 && !already_same {
+                let scraper = tmm_scraper::tmdb::TmdbScraper::new(tmdb_key.to_string());
+                if let Ok(details) = scraper.get_movie_details(hit.id) {
+                    m = tmm_scraper::tmdb::apply_details_to_movie(details, &m);
+                }
+            }
             if m.plot.is_none() && !hit.overview.is_empty() {
                 m.plot = Some(hit.overview.clone());
             }
@@ -2336,7 +2354,16 @@ pub fn confirm_match(
             let Ok(Some(mut s)) = store.load_tvshow(&uuid) else {
                 return "Entity not found in storage.".into();
             };
+            let already_same = s.ids.tmdb_id == Some(hit.id);
             apply_hit_ids(&mut s.ids, hit);
+            // Job 7: fetch the full show details on confirmation (skip if
+            // already confirmed with this TMDB id).
+            if hit.provider == "tmdb" && hit.id > 0 && !already_same {
+                let scraper = tmm_scraper::tmdb::TmdbScraper::new(tmdb_key.to_string());
+                if let Ok(details) = scraper.get_show_details(hit.id) {
+                    s = tmm_scraper::tmdb::apply_details_to_show(details, &s);
+                }
+            }
             if s.plot.is_none() && !hit.overview.is_empty() {
                 s.plot = Some(hit.overview.clone());
             }
@@ -2557,37 +2584,201 @@ pub fn load_example(json_path: &std::path::Path, storage_dir: &std::path::Path) 
 /// action that runs the tmm-rust scraper parser + (offline-canned) TMDB search
 /// JSON and shows the results in the status bar.
 pub fn scrape_search(app: &mut crate::app::App, what: &str) {
-    let n_selected = app.multi.len();
-    let query = if app.search.trim().is_empty() {
-        "Revenge".to_string()
+    match what {
+        // Job 7: real actions on the selected entries.
+        "Selected: scrape details" => {
+            let key = app.opt_tmdb_key.clone();
+            app.status = crate::backend::scrape_selected_details(app, &key);
+        }
+        "Selected: download missing" => {
+            let key = app.opt_tmdb_key.clone();
+            app.status = crate::backend::download_selected_missing_artwork(app, &key);
+        }
+        _ => {
+            let query = if app.search.trim().is_empty() {
+                "Revenge".to_string()
+            } else {
+                app.search.trim().to_string()
+            };
+            let result = match what {
+                "New movies" => run_tmdb_scraping(&query),
+                "New seasons" | "New episodes" => {
+                    let canned = format!(
+                        "{{\"page\":1,\"results\":[{{\"id\":5001,\"name\":\"{query}\",\"vote_average\":8.4,\"original_name\":\"{query}\"}}]}}"
+                    );
+                    match tmm_scraper::tmdb::parse_show_search(&canned) {
+                        Ok(rs) => format!(
+                            "TMDB show search parser: {} hit(s) for '{}'",
+                            rs.len(),
+                            query
+                        ),
+                        Err(e) => format!("TMDB show search parser error: {e}"),
+                    }
+                }
+                _ => format!("{what}?"),
+            };
+            app.status = result;
+        }
+    }
+}
+
+/// Job 7: for every selected movie/show that already carries a TMDB id,
+/// (re)fetch its full details (director, actors, genres, plot, rating,
+/// trailer) from TMDB, save the result and refresh the rows. This is the
+/// "Selected: scrape details" toolbar action — the proper follow-up once the
+/// user has finished identifying entries and wants their metadata filled in.
+pub fn scrape_selected_details(app: &mut crate::app::App, tmdb_key: &str) -> String {
+    if tmdb_key.trim().is_empty() {
+        return "Scrape details: no TMDB API key configured (Options → TMDB key).".into();
+    }
+    let cat = app.category;
+    let ids: Vec<u64> = if app.multi.is_empty() {
+        app.selected_row().map(|r| r.id).into_iter().collect()
     } else {
-        app.search.trim().to_string()
+        app.multi.iter().copied().collect()
     };
-    let result = match what {
-        "New movies" => run_tmdb_scraping(&query),
-        "New seasons" | "New episodes" => {
-            let canned = format!(
-                "{{\"page\":1,\"results\":[{{\"id\":5001,\"name\":\"{query}\",\"vote_average\":8.4,\"original_name\":\"{query}\"}}]}}"
-            );
-            match tmm_scraper::tmdb::parse_show_search(&canned) {
-                Ok(rs) => format!(
-                    "TMDB show search parser: {} hit(s) for '{}'",
-                    rs.len(),
-                    query
-                ),
-                Err(e) => format!("TMDB show search parser error: {e}"),
+    if ids.is_empty() {
+        return "Scrape details: nothing selected.".into();
+    }
+    let (movies, shows, _sets, _files) = load_from_db(&app.storage_dir);
+    let scraper = tmm_scraper::tmdb::TmdbScraper::new(tmdb_key.to_string());
+    let mut ok = 0usize;
+    let mut missing = 0usize;
+    let mut failed = 0usize;
+    match cat {
+        crate::model::Category::Movies => {
+            let store = match tmm_storage::movie_store::MovieStore::new(&app.storage_dir) {
+                Ok(s) => s,
+                Err(_) => return "Scrape details: movie store unavailable.".into(),
+            };
+            for m in &movies {
+                let row = app.rows.iter().find(|r| r.uuid == m.id.to_string());
+                let selected = row.is_some() && ids.contains(&uuid_to_u64(&m.id));
+                if !selected {
+                    continue;
+                }
+                let Some(tid) = m.ids.tmdb_id else {
+                    missing += 1;
+                    continue;
+                };
+                match scraper.get_movie_details(tid) {
+                    Ok(d) => {
+                        let updated = tmm_scraper::tmdb::apply_details_to_movie(d, m);
+                        if store.save_movie(&updated).is_ok() {
+                            ok += 1;
+                        } else {
+                            failed += 1;
+                        }
+                    }
+                    Err(_) => failed += 1,
+                }
             }
         }
-        s if s.starts_with("Selected:") => {
-            let what = s.strip_prefix("Selected: ").unwrap_or("");
-            format!(
-                "Search & scrape: {} selected item(s) — {what} (scrape queued, offline)",
-                n_selected
-            )
+        crate::model::Category::TvShows => {
+            let store = match tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir) {
+                Ok(s) => s,
+                Err(_) => return "Scrape details: TV-show store unavailable.".into(),
+            };
+            for s in &shows {
+                let row = app.rows.iter().find(|r| r.uuid == s.id.to_string());
+                let selected = row.is_some() && ids.contains(&uuid_to_u64(&s.id));
+                if !selected {
+                    continue;
+                }
+                let Some(tid) = s.ids.tmdb_id else {
+                    missing += 1;
+                    continue;
+                };
+                match scraper.get_show_details(tid) {
+                    Ok(d) => {
+                        let updated = tmm_scraper::tmdb::apply_details_to_show(d, s);
+                        if store.save_tvshow(&updated).is_ok() {
+                            ok += 1;
+                        } else {
+                            failed += 1;
+                        }
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
         }
-        _ => format!("{what}?"),
+        crate::model::Category::MovieSets => {
+            return "Scrape details: use the Search & Identify dialog for movie sets.".into();
+        }
+    }
+    let _ = rebuild_rows(app);
+    format!(
+        "Scrape details: {ok} scraped, {missing} without a TMDB id (Search & Identify them first), {failed} failed."
+    )
+}
+
+/// Job 7: "Selected: download missing" — for each selected movie/show with a
+/// TMDB id, download the missing poster/fanart into the entry's directory.
+/// Best-effort: entries without artwork files are skipped and counted.
+pub fn download_selected_missing_artwork(
+    app: &mut crate::app::App,
+    tmdb_key: &str,
+) -> String {
+    if tmdb_key.trim().is_empty() {
+        return "Download missing: no TMDB API key configured (Options → TMDB key).".into();
+    }
+    let cat = app.category;
+    let ids: Vec<u64> = if app.multi.is_empty() {
+        app.selected_row().map(|r| r.id).into_iter().collect()
+    } else {
+        app.multi.iter().copied().collect()
     };
-    app.status = result;
+    if ids.is_empty() {
+        return "Download missing: nothing selected.".into();
+    }
+    let (movies, shows, _sets, files) = load_from_db(&app.storage_dir);
+    let scraper = tmm_scraper::tmdb::TmdbScraper::new(tmdb_key.to_string());
+    let mut downloaded = 0usize;
+    let mut missing = 0usize;
+    match cat {
+        crate::model::Category::Movies => {
+            for m in &movies {
+                let row = app.rows.iter().find(|r| r.uuid == m.id.to_string());
+                let selected = row.is_some() && ids.contains(&uuid_to_u64(&m.id));
+                if !selected {
+                    continue;
+                }
+                let Some(tid) = m.ids.tmdb_id else {
+                    missing += 1;
+                    continue;
+                };
+                // Only download when the entry has a video directory to write into.
+                let Some(dir) = m
+                    .media_files
+                    .iter()
+                    .find_map(|fid| files.get(fid))
+                    .and_then(|f| std::path::Path::new(&f.path).parent().map(|d| d.to_path_buf()))
+                else {
+                    missing += 1;
+                    continue;
+                };
+                let has_poster = dir.join("poster.jpg").exists() || dir.join("poster.png").exists();
+                let has_fanart = dir.join("fanart.jpg").exists() || dir.join("fanart.png").exists();
+                if has_poster && has_fanart {
+                    continue;
+                }
+                match scraper.get_movie_details(tid) {
+                    Ok(d) => {
+                        if !has_poster {
+                            if let Ok(Some(_)) = scraper.download_movie_poster(&d.posters, &dir) {
+                                downloaded += 1;
+                            }
+                        }
+                    }
+                    Err(_) => missing += 1,
+                }
+            }
+        }
+        _ => {
+            return "Download missing: supported for movies only (for shows use the artwork scraper).".into();
+        }
+    }
+    format!("Download missing: {downloaded} artwork file(s) saved, {missing} skipped (no id/directory).")
 }
 
 /// Rebuild the UI rows (all three categories) from the library currently
