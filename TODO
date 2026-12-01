@@ -1,84 +1,5 @@
 # Todo
 
-# 2. Scrapers for all Java providers + UI integration (DONE — see notes below)
-
-Build Scrapers for all the sites that we have original JAVA code in
-`reference_src/tinyMediaManager` and integrate them into the UI.
-
-## Status (implemented in crates/scraper + crates/app)
-- New provider modules (pure `parse_*` fns + offline unit tests):
-  `imdb`, `anidb`, `animeofflinedb`, `fanarttv`, `hdtrailersnet`,
-  `opensubtitles`, `opensubtitles_com`, `subdl`, `yifysubtitles`, `universal`.
-  Existing: `tmdb`, `trakt`, `omdb`, `ofdb`, `moviemeter`, `mpdbtv`,
-  `thetvdb`, `tvmaze`, `thesportsdb`, `fernsehserien`.
-- `shared.rs`: normalized `SearchHit` + `SubtitleHit` used across the crate.
-- UI: `app.rs` search dialog now offers a full provider dropdown
-  (tmdb / universal-all / imdb / ofdb / omdb / moviemeter / mpdbtv / trakt /
-  tvmaze / thetvdb / thesportsdb / fernsehserien / anidb); `backend.rs`
-  `run_search` dispatches by provider and `confirm_match` stores the
-  provider-specific id. Options dialog now has per-provider API-key fields.
-- Note: `thesportsdb` unit tests were failing *before* this change (separate
-  commit) and are unrelated to job 2.
-
-## Providers to implement (dirs under `.../org/tinymediamanager/scraper/`
-that contain a metadata provider)
-
-API providers (movie/tv metadata):
-- `tmdb` (movies + tv shows) — DONE (crates/scraper/src/tmdb), needs TV-show
-  season/episode detail pass + artwork parity
-- `trakt` (ratings/watch status, movies + tv) — stub only, implement OAuth-less
-  `/search`, `/movies/{id}`, `/shows/{id}`, ratings
-- `imdb` (movies + tv, HTML scraping)
-- `thetvdb` (tv shows + episodes, API key)
-- `tvmaze` (tv shows, no key)
-- `ofdb` (movies, German, no key)
-- `moviemeter` (movies, API key)
-- `mpdbtv` (tv shows, no key)
-- `fernsehserien` (tv shows, no key)
-- `thesportsdb` (sports, api key v2)
-- `omdb` (movies, api key)
-- `anidb` (anime movies + tv, XML API)
-- `animeofflinedb` (offline JSON DB — port data files)
-- `universal_movie` / `universal_tvshow` (aggregators — implement as
-  "search across all providers" facades)
-Artwork/trailer providers:
-- `fanarttv` (poster/fanart/logo/banner for movies + tv)
-- `hdtrailersnet` (movie trailers, key)
-Subtitle providers (search only, needed by tasks):
-- `opensubtitles`, `opensubtitles_com`, `subdl`, `yifysubtitles`
-
-## Implementation steps (Task 2)
-
-1. Common layer in `crates/scraper`:
-   - `provider.rs`: `MediaProvider` trait (name, `search(query, year)`,
-     `get_metadata(id)`, `get_genres`, `get_actors`, `get_trailers`,
-     `get_artwork(kind)`), `SearchResult`, `Metadata` structs mirroring Java
-     `MediaMetadata` + `MediaSearchResult`;
-   - `http.rs`: shared reqwest client (UA string from `UserAgent` in Java,
-     JSON + HTML decoders, basic auth header for trakt/opensubtitles).
-2. Implement each provider as `crates/scraper/src/<name>/mod.rs`:
-   - endpoints + params extracted from the Java `*MetadataProvider`/
-     `*Controller` classes;
-   - JSON providers (tmdb/trakt/tvmaze/ofdb/moviemeter/mpdbtv/fernsehserien/
-     thesportsdb/omdb) map JSON → `Metadata` in a pure `parse_*` fn with
-     unit tests over canned JSON (like the existing tmdb module);
-   - HTML/XML providers (imdb, fanarttv, anidb) parse with quick-xml /
-     string matching mirroring the Java regexes.
-3. `registry.rs`: `MediaProviders::get(name)` returning available providers
-   per media type (mirrors Java `MediaProviders`), respecting "has API key"
-   flags from the app settings.
-4. UI integration (`crates/app`):
-   - settings dialog: API-key fields per provider (tmdb, trakt, tvdb, moviemeter,
-     omdb, hdtrailers, opensubtitles) + language + default provider selection;
-   - movies & tv tab: "Search <provider>" dropdown listing enabled providers,
-     search box, result list with year/plot, "Use" button applying metadata
-     (same flow as the existing TMDB demo) and saving via storage;
-   - artwork button (fanarttv) and trailers button (hdtrailersnet) for movies,
-     seasons artwork for tv.
-5. Tests: canned-response parse tests per provider (offline); one live
-   integration test marked `#[ignore]` per provider (needs keys/network).
-
-
 Job 4. The available actor / director images are displayed in the artwork tab instead of with the person name on the Cast tab.
 
 Job 5. Every Episode of a TvShow or Movie in a MovieSet is clickable in the original code and has it's own set of metadata that is displayed in the detail part of the main window. At least abstract and air date are displayed. If avaiable also special guest actors, the director, Background Fan art, ...
@@ -90,3 +11,7 @@ Job 7. The Search Window is editable, but neither pressing enter in the text box
 Job 8. Implement an edit window that is called on the Edit button operations, where the user can change the values that are stored in the details panel. Prefill every edit box with the stored value and provide a "Save" and "Cancel" button. Most important will the the title, the abstract and the release date.
 
 Job 9. Implement the "Rename & Cleanup" button operations according to the the original JAVA code in reference_src/tinyMediaManager. The scraper should download the avaiable artwork, actor images, at some point even the trailer, subtitles or audio streams if available. by default they are stored with the media file name and a suffix. The rename and clean operations restructure and rename this. For movies they create a directory for each movie and move all the metadata and the media file to that directory. In side the directory it follows a different naming convention. For TvShows it creates a directory for the series and a subdirectory for each Season. all the Episodes of a season share the season directory. So the naming convention for episodes is different from the convention for movies. There is a third convention for MovieSets.
+
+Job 10. Make the list of movies/Tvshows/MovieSets sorted by name by default (Seasons and Episodes of TvShows should be sorted numerically by Season / Episode ID). Introduce columns with release year / air date and the metadata availability bits. Make the entries sortable by each column.
+
+Job 11. In TvShow list a click to activate another show does stop updating the Details panel at some point. The details shortly flicker, but return to the last working update. When you identified the problem see if the other media types have the same problem.

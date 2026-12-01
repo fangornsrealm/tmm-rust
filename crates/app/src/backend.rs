@@ -2333,18 +2333,278 @@ pub fn refresh(app: &mut crate::app::App, what: &str) {
 }
 
 /// Toolbar action: Rename / Cleanup / Merge operations, including "Selected" variants.
+///
+/// Real implementation (per the Java reference):
+///   * "Rename video"          — movies only. Move video + artwork + NFO + subs to the
+///                              profile's folder/file names. `profile.cleanup_unwanted = true`.
+///   * "Rename subs"           — movies only. Subtitles-only profile; the video stays in
+///                              place, NFO/subs are renamed.
+///   * "Merge duplicates"      — offline stub (same as "Merge dups").
+///   * "Selected: X"           — run action X on the currently-selected rows (or all rows
+///                              of the current category if no explicit selection).
+///
+/// TV shows are renamed the same way: each episode video is moved into its
+/// `<show folder>/Season <n>/` directory with the profile's file pattern,
+/// artwork/NFO/subs follow, and stale files are deleted.
 pub fn rename_cleanup(app: &mut crate::app::App, what: &str) {
-    let n = app.multi.len();
-    let result = match what {
+    // 1) figure out which action + whether we should scope to a selection.
+    let (action, scoped) = match what {
         w if w.starts_with("Selected:") => {
-            let action = w.strip_prefix("Selected: ").unwrap_or("");
-            format!("{action} for {n} selected item(s) — queued (offline)")
+            (w.strip_prefix("Selected: ").unwrap_or("").to_string(), true)
         }
-        "Rename video" | "Rename subs" | "Merge duplicates" | "Merge dups" => {
-            format!("{what} (all library): queued (offline)")
-        }
-        _ => format!("{what}?"),
+        other => (other.to_string(), false),
     };
-    app.status = result;
+    if action == "Merge duplicates" || action == "Merge dups" {
+        app.status = format!(
+            "Merge duplicates for {} — queued (offline)",
+            if scoped {
+                format!("{} selected item(s)", app.multi.len())
+            } else {
+                "all library".to_string()
+            }
+        );
+        return;
+    }
+    // 2) load the library.
+    let (movies, shows, _sets, files) = load_from_db(&app.storage_dir);
+    // 3) pick the rows to act on.
+    let selected: std::collections::HashSet<u64> = if scoped && !app.multi.is_empty() {
+        app.multi.clone()
+    } else {
+        // All rows of the current category.
+        app.rows
+            .iter()
+            .filter(|r| r.category == app.category)
+            .map(|r| r.id)
+            .collect()
+    };
+    // Map row id → uuid for the rows we care about.
+    let row_by_id: std::collections::HashMap<u64, &crate::model::Row> =
+        app.rows.iter().map(|r| (r.id, r)).collect();
+
+    let mut n_done = 0usize;
+    let mut n_errs = 0usize;
+    let mut n_deleted = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+
+    let changed_movies: Vec<Movie> = if app.category == crate::model::Category::Movies {
+        // movies: pick rows from `selected`, run the rename engine.
+        let movies_to_rename: Vec<(Movie, Vec<CoreMediaFile>)> = selected
+            .iter()
+            .filter_map(|rid| {
+                let row = row_by_id.get(rid)?;
+                if row.category != crate::model::Category::Movies {
+                    return None;
+                }
+                let Ok(uuid) = Uuid::parse_str(&row.uuid) else {
+                    return None;
+                };
+                let movie = movies.iter().find(|m| m.id == uuid)?;
+                let files: Vec<CoreMediaFile> = movie
+                    .media_files
+                    .iter()
+                    .filter_map(|fid| files.get(fid).cloned())
+                    .collect();
+                if files.is_empty() {
+                    return None;
+                }
+                Some((movie.clone(), files))
+            })
+            .collect();
+
+        let profile = if action == "Rename subs" {
+            tmm_core::movie::renamer::MovieRenamerProfile::subtitles_profile()
+        } else {
+            let mut p = tmm_core::movie::renamer::MovieRenamerProfile::default_profile();
+            p.cleanup_unwanted = true;
+            p
+        };
+        let root_hint: Option<std::path::PathBuf> = if app.opt_folder.trim().is_empty() {
+            None
+        } else {
+            Some(std::path::PathBuf::from(app.opt_folder.trim()))
+        };
+
+        let mut out = Vec::new();
+        for (movie, files) in movies_to_rename.into_iter() {
+            let movie_folder = files
+                .iter()
+                .find(|f| f.file_type.eq_ignore_ascii_case("VIDEO"))
+                .map(|f| {
+                    f.file_path
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_else(std::path::PathBuf::new)
+                })
+                .unwrap_or_default();
+            let input = tmm_core::movie::renamer::MovieRenameInput {
+                movie: &movie,
+                movie_folder,
+                data_source_root: root_hint.clone(),
+                files,
+                profile: profile.clone(),
+            };
+            match tmm_core::movie::renamer::rename_movie(&input) {
+                Ok(res) => {
+                    // Persist the updated MediaFile records.
+                    for f in &res.files {
+                        if let Ok(store) =
+                            tmm_storage::media_file_store::MediaFileStore::new(&app.storage_dir)
+                        {
+                            let _ = store.save_media_file(f);
+                        }
+                    }
+                    // Also update the movie's paths so the UI shows the new location.
+                    let mut m = movie.clone();
+                    if let Some(video) = res.files.iter().find(|f| {
+                        f.file_type.eq_ignore_ascii_case("VIDEO")
+                    }) {
+                        m.file_path = Some(video.file_path.clone());
+                    }
+                    if let Some(nfo) = res.files.iter().find(|f| {
+                        f.file_type.eq_ignore_ascii_case("NFO")
+                    }) {
+                        m.nfo_path = Some(nfo.file_path.clone());
+                    }
+                    m.touch();
+                    let _ = tmm_storage::movie_store::MovieStore::new(&app.storage_dir)
+                        .and_then(|s| s.save_movie(&m));
+                    if let Ok(db) = open_database(&app.storage_dir) {
+                        let _ = db.upsert_movie(&m);
+                    }
+                    out.push(m);
+                    n_done += 1;
+                    n_deleted += res.deleted_paths.len();
+                }
+                Err(e) => {
+                    n_errs += 1;
+                    errors.push(format!("{}: {e}", movie.title));
+                }
+            }
+        }
+        out
+    } else {
+        Vec::new()
+    };
+
+    let changed_shows: Vec<TvShow> = if app.category == crate::model::Category::TvShows {
+        let shows_to_rename: Vec<(TvShow, Vec<CoreMediaFile>)> = selected
+            .iter()
+            .filter_map(|rid| {
+                let row = row_by_id.get(rid)?;
+                if row.category != crate::model::Category::TvShows {
+                    return None;
+                }
+                let Ok(uuid) = Uuid::parse_str(&row.uuid) else {
+                    return None;
+                };
+                let show = shows.iter().find(|s| s.id == uuid)?;
+                let mut show_files: Vec<CoreMediaFile> = show
+                    .media_files
+                    .iter()
+                    .filter_map(|fid| files.get(fid).cloned())
+                    .collect();
+                for ep in &show.episodes {
+                    for fid in &ep.media_files {
+                        if let Some(f) = files.get(fid) {
+                            if !show_files.iter().any(|x| x.id == f.id) {
+                                show_files.push(f.clone());
+                            }
+                        }
+                    }
+                }
+                if show_files.is_empty() {
+                    return None;
+                }
+                Some((show.clone(), show_files))
+            })
+            .collect();
+
+        let profile = if action == "Rename subs" {
+            tmm_core::tvshow::renamer::TvShowRenamerProfile::subtitles_profile()
+        } else {
+            let mut p = tmm_core::tvshow::renamer::TvShowRenamerProfile::default_profile();
+            p.cleanup_unwanted = true;
+            p
+        };
+        let root: std::path::PathBuf = if app.opt_tv_folders.is_empty()
+            || app.opt_tv_folders.iter().all(|s| s.trim().is_empty())
+        {
+            app.storage_dir.clone()
+        } else {
+            std::path::PathBuf::from(app.opt_tv_folders[0].trim())
+        };
+
+        let mut out = Vec::new();
+        for (show, files) in shows_to_rename.into_iter() {
+            let input = tmm_core::tvshow::renamer::TvShowRenameInput {
+                show: &show,
+                files,
+                data_source_root: root.clone(),
+                profile: profile.clone(),
+            };
+            match tmm_core::tvshow::renamer::rename_tvshow(&input) {
+                Ok(res) => {
+                    for f in &res.files {
+                        if let Ok(store) =
+                            tmm_storage::media_file_store::MediaFileStore::new(&app.storage_dir)
+                        {
+                            let _ = store.save_media_file(f);
+                        }
+                    }
+                    let mut s = show.clone();
+                    s.file_path = Some(res.show_folder.clone());
+                    s.last_modified = chrono::Utc::now();
+                    let _ = tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir)
+                        .and_then(|st| st.save_tvshow(&s));
+                    if let Ok(db) = open_database(&app.storage_dir) {
+                        let _ = db.upsert_tvshow(&s);
+                    }
+                    out.push(s);
+                    n_done += 1;
+                    n_deleted += res.deleted_paths.len();
+                }
+                Err(e) => {
+                    n_errs += 1;
+                    errors.push(format!("{}: {e}", show.title));
+                }
+            }
+        }
+        out
+    } else {
+        Vec::new()
+    };
+
+    // 4) persist + refresh the UI.
+    if !changed_movies.is_empty() || !changed_shows.is_empty() {
+        let scope = if !changed_movies.is_empty() && !changed_shows.is_empty() {
+            DbSyncScope::All
+        } else if !changed_movies.is_empty() {
+            DbSyncScope::Movies
+        } else {
+            DbSyncScope::Shows
+        };
+        let _ = save_to_storage_scoped(
+            &app.storage_dir,
+            &changed_movies,
+            &changed_shows,
+            &files,
+            &[],
+            scope,
+        );
+        rebuild_rows(app);
+    }
+
+    let mut msg = format!("{action}: {n_done} item(s) renamed");
+    if n_deleted > 0 {
+        msg.push_str(&format!(", {n_deleted} stale file(s) deleted"));
+    }
+    if n_errs > 0 {
+        msg.push_str(&format!(", {n_errs} failed"));
+        if let Some(first) = errors.first() {
+            msg.push_str(&format!(" — {first}"));
+        }
+    }
+    app.status = msg;
 }
 

@@ -4,6 +4,7 @@ pub mod actor_image_fetcher_task;
 pub mod artwork;
 pub mod list;
 pub mod module_manager;
+pub mod renamer;
 pub mod settings;
 pub mod tasks;
 
