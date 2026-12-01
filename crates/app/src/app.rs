@@ -224,6 +224,13 @@ pub struct App {
     pub storage_dir: std::path::PathBuf,
     pub rows: Vec<Row>,
     pub selected: u64,
+    /// The episode of the selected TV show (season number, 1-based index
+    /// into that season's episodes), shown in the Details pane. `None` =
+    /// the show itself is selected.
+    pub sel_episode: Option<(u32, usize)>,
+    /// The member of the selected Movie set (1-based index into
+    /// `members`/`member_details`), shown in the Details pane.
+    pub sel_member: Option<usize>,
     pub multi: HashSet<u64>,
     pub search: String,
     pub filter: String,
@@ -325,6 +332,8 @@ impl App {
             storage_dir: std::path::PathBuf::new(),
             rows,
             selected: first,
+            sel_episode: None,
+            sel_member: None,
             multi: HashSet::new(),
             search: String::new(),
             filter: "All".into(),
@@ -838,7 +847,158 @@ fn tree_row_id(
 
 // ── inspector views ────────────────────────────────────────────────────
 
+/// The details of a single episode (shown when an episode row is selected),
+/// mirroring the original UI: title, season/episode, abstract, aired date,
+/// director, guest stars, other crew, the episode's artwork, and the video
+/// file's availability.
+fn view_details_episode(ui: &mut egui::Ui, app: &mut App, d: &crate::model::EpisodeDetail) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(format!("S{} E{:02}  {}", d.season, d.number, d.title))
+                .strong()
+                .size(15.0),
+        )
+        .wrap_mode(egui::TextWrapMode::Extend),
+    );
+    if !d.original_title.is_empty() {
+        ui.add(
+            egui::Label::new(egui::RichText::new(format!("Original title: {}", d.original_title)).italics().color(TEXT_DIM))
+                .wrap_mode(egui::TextWrapMode::Extend),
+        );
+    }
+    ui.add_space(4.0);
+
+    ui.horizontal(|ui| {
+        // Poster / fanart of the episode itself.
+        let poster = d
+            .artwork
+            .iter()
+            .find(|a| a.to_lowercase().contains("poster"))
+            .or_else(|| d.artwork.first())
+            .cloned();
+        ui.vertical(|ui| {
+            match poster {
+                Some(p) => art_box_img(ui, app, 92.0, 132.0, "Poster", "", p.as_str()),
+                None => art_box_img(ui, app, 92.0, 132.0, "Poster", "", ""),
+            }
+            // Fanart (wide) below the poster.
+            if let Some(fan) = d.artwork.iter().find(|a| a.to_lowercase().contains("fanart")) {
+                art_box_img(ui, app, 130.0, 73.0, "Fanart", "", fan);
+            }
+        });
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            pair(ui, "Season", &d.season.to_string());
+            pair(ui, "Episode", &d.number.to_string());
+            if !d.aired.is_empty() {
+                pair(ui, "Aired", &d.aired);
+            }
+            if !d.runtime.is_empty() {
+                pair(ui, "Runtime", &d.runtime);
+            }
+            if !d.director.is_empty() {
+                pair(ui, "Director", &d.director);
+            }
+            if !d.guest_stars.is_empty() {
+                pair(ui, "Guest stars", &d.guest_stars.join(", "));
+            }
+            if d.watched {
+                pair(ui, "Watched", "yes");
+            }
+        });
+    });
+    ui.add_space(8.0);
+    if !d.plot.is_empty() {
+        ui.add(egui::Label::new(egui::RichText::new(d.plot.clone())).wrap_mode(egui::TextWrapMode::Extend));
+    }
+    if !d.crew.is_empty() {
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(egui::RichText::new("Crew").strong().size(12.0).color(TEXT_DIM)));
+        ui.add_space(2.0);
+        for c in &d.crew {
+            ui.add(egui::Label::new(egui::RichText::new(c.clone()).size(11.5)).wrap_mode(egui::TextWrapMode::Extend));
+        }
+    }
+    ui.add_space(8.0);
+    pair(ui, "File", &d.path);
+}
+
+/// The details of one movie inside a Movie set (shown when a member row is
+/// selected): abstract, release date, director, actors, certification,
+/// runtime and the movie's artwork.
+fn view_details_member(ui: &mut egui::Ui, app: &mut App, d: &crate::model::SetMemberDetail) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(if d.year.is_empty() { d.title.clone() } else { format!("{} ({})", d.title, d.year) })
+                .strong()
+                .size(15.0),
+        )
+        .wrap_mode(egui::TextWrapMode::Extend),
+    );
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let poster = d.artwork.iter().find(|a| a.to_lowercase().contains("poster")).or_else(|| d.artwork.first()).cloned();
+        ui.vertical(|ui| {
+            match poster {
+                Some(p) => art_box_img(ui, app, 92.0, 132.0, "Poster", "", p.as_str()),
+                None => art_box_img(ui, app, 92.0, 132.0, "Poster", "", ""),
+            }
+            if let Some(fan) = d.artwork.iter().find(|a| a.to_lowercase().contains("fanart")) {
+                art_box_img(ui, app, 130.0, 73.0, "Fanart", "", fan);
+            }
+        });
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            if !d.year.is_empty() {
+                pair(ui, "Year", &d.year);
+            }
+            if !d.certification.is_empty() {
+                pair(ui, "Certification", &d.certification);
+            }
+            if !d.runtime.is_empty() {
+                pair(ui, "Runtime", &d.runtime);
+            }
+            if !d.director.is_empty() {
+                pair(ui, "Director", &d.director);
+            }
+            if !d.actors.is_empty() {
+                pair(ui, "Actors", &d.actors.join(", "));
+            }
+        });
+    });
+    ui.add_space(8.0);
+    if !d.plot.is_empty() {
+        ui.add(egui::Label::new(egui::RichText::new(d.plot.clone())).wrap_mode(egui::TextWrapMode::Extend));
+    }
+    ui.add_space(8.0);
+    if !d.external_id.is_empty() {
+        pair(ui, "External ID", &d.external_id);
+    }
+    if !d.path.is_empty() {
+        pair(ui, "File", &d.path);
+    }
+}
+
+/// Look up the detail record for the currently selected episode of `r`.
+fn episode_detail_for(r: &Row, sel: Option<(u32, usize)>) -> Option<crate::model::EpisodeDetail> {
+    let (snum, idx) = sel?;
+    let s = r.seasons.iter().find(|s| s.number == snum)?;
+    s.episode_details.get(idx).cloned()
+}
+
 fn view_details(ui: &mut egui::Ui, app: &mut App, r: &Row) {
+    // Episode selected (TV show): show the episode's own metadata.
+    if let Some(d) = episode_detail_for(r, app.sel_episode) {
+        view_details_episode(ui, app, &d);
+        return;
+    }
+    // Movie-set member selected: show that movie's metadata.
+    if let Some(i) = app.sel_member {
+        if let Some(d) = r.member_details.get(i) {
+            view_details_member(ui, app, d);
+            return;
+        }
+    }
     if r.category == Category::MovieSets {
         ui.add(egui::Label::new(egui::RichText::new(r.title.clone()).strong().size(15.0)));
         ui.add_space(4.0);
@@ -957,7 +1117,37 @@ fn view_details(ui: &mut egui::Ui, app: &mut App, r: &Row) {
 }
 
 fn view_cast(ui: &mut egui::Ui, app: &mut App, r: &Row) {
-    if r.crew.is_empty() {
+    let crew: Vec<(String, String)> = if let Some(i) = app.sel_member {
+        // Movie-set member: its actors + director.
+        match r.member_details.get(i) {
+            Some(d) => d
+                .actors
+                .iter()
+                .map(|a| (a.clone(), "Actor".to_string()))
+                .chain(
+                    d.director
+                        .split(", ")
+                        .filter(|s| !s.is_empty())
+                        .map(|s| (s.to_string(), "Director".to_string())),
+                )
+                .collect(),
+            None => Vec::new(),
+        }
+    } else if let Some(d) = episode_detail_for(r, app.sel_episode) {
+        // Episode: guest stars + other crew.
+        d.guest_stars
+            .iter()
+            .map(|a| (a.clone(), "Guest star".to_string()))
+            .chain(
+                d.crew
+                    .iter()
+                    .map(|c| c.rsplit_once(" (").map(|(n, role)| (n.to_string(), role.to_string())).unwrap_or_else(|| (c.clone(), "Crew".to_string()))),
+            )
+            .collect()
+    } else {
+        r.crew.iter().map(|c| (c.name.clone(), c.role.clone())).collect()
+    };
+    if crew.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new("No cast / crew data for this entry.").color(TEXT_DIM)));
         return;
     }
@@ -980,13 +1170,13 @@ fn view_cast(ui: &mut egui::Ui, app: &mut App, r: &Row) {
         })
         .collect();
     egui::ScrollArea::vertical().id_source("cast_list").auto_shrink([true, false]).show(ui, |ui| {
-        for (i, c) in r.crew.iter().enumerate() {
+        for (i, (name, role)) in crew.iter().enumerate() {
             if i > 0 {
                 ui.add(egui::Separator::default().horizontal().spacing(6.0));
                 ui.add_space(2.0);
             }
             ui.horizontal(|ui| {
-                if let Some(path) = actor_art.get(&c.name.to_lowercase()) {
+                if let Some(path) = actor_art.get(&name.to_lowercase()) {
                     avatar_box(ui, app, 42.0, path);
                 } else {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(42.0, 42.0), egui::Sense::hover());
@@ -994,15 +1184,15 @@ fn view_cast(ui: &mut egui::Ui, app: &mut App, r: &Row) {
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        c.name.chars().next().unwrap_or('?').to_string(),
+                        name.chars().next().unwrap_or('?').to_string(),
                         egui::FontId::proportional(18.0),
                         TEXT_DIM,
                     );
                 }
                 ui.add_space(10.0);
                 ui.vertical(|ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(c.name.clone()).strong()).wrap_mode(egui::TextWrapMode::Extend));
-                    ui.add(egui::Label::new(egui::RichText::new(c.role.clone()).color(TEXT_DIM)).wrap_mode(egui::TextWrapMode::Extend));
+                    ui.add(egui::Label::new(egui::RichText::new(name.clone()).strong()).wrap_mode(egui::TextWrapMode::Extend));
+                    ui.add(egui::Label::new(egui::RichText::new(role.clone()).color(TEXT_DIM)).wrap_mode(egui::TextWrapMode::Extend));
                 });
             });
             ui.add_space(4.0);
@@ -1149,6 +1339,8 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
                     app.multi.insert(r.id);
                 }
                 app.selected = r.id;
+                app.sel_episode = None;
+                app.sel_member = None;
             }
             if open {
                 for s in &r.seasons {
@@ -1162,6 +1354,7 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
                             app.expanded.insert(sek);
                         }
                         app.selected = r.id;
+                        app.sel_episode = None;
                     }
                     if sopen {
                         for (ei, e) in s.episodes.iter().enumerate() {
@@ -1197,20 +1390,21 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
                             if tree_row_id(
                                 ui,
                                 ui.id().with("ep").with(r.id).with(s.number).with(ei),
-                                2, false, false, false,
+                                2, false, false,
+                                app.sel_episode == Some((s.number, ei)),
                                 &format!("E{:02} {}", e.number, e.title),
                                 &tail,
                                 Some(&indicators),
                             ).0
                             {
-                                // Selecting an episode selects its show (whose
-                                // details the right pane renders). Without the
-                                // `if` guard this line ran on every frame for
-                                // every expanded episode, stomp-writing
-                                // `app.selected` back to the last expanded show
-                                // and undoing the user's click (the flicker-and-
-                                // revert bug).
+                                // Selecting an episode shows that episode's
+                                // metadata in the Details pane (abstract,
+                                // aired date, guest stars, director, fanart,
+                                // …). The show row stays the multi-select
+                                // anchor.
                                 app.selected = r.id;
+                                app.sel_episode = Some((s.number, ei));
+                                app.sel_member = None;
                             }
                         }
                     }
@@ -1246,18 +1440,23 @@ fn tree_sets(ui: &mut egui::Ui, app: &mut App) {
                     app.multi.insert(r.id);
                 }
                 app.selected = r.id;
+                app.sel_member = None;
+                app.sel_episode = None;
             }
             if open {
                 for (i, m) in r.members.iter().enumerate() {
                     let mk = Node::Member(r.id, i);
-                    let tail = r.year.map(|y| format!("({})", y)).unwrap_or_default();
-                    if tree_row_id(ui, mk.as_id(), 1, true, app.expanded.contains(&mk), false, m, &tail, None).0 {
-                        if app.expanded.contains(&mk) {
-                            app.expanded.remove(&mk);
-                        } else {
-                            app.expanded.insert(mk);
-                        }
+                    let tail = r
+                        .member_details
+                        .get(i)
+                        .map(|d| d.year.clone())
+                        .filter(|y| !y.is_empty())
+                        .map(|y| format!("({y})"))
+                        .unwrap_or_default();
+                    if tree_row_id(ui, mk.as_id(), 1, false, false, app.sel_member == Some(i), m, &tail, None).0 {
                         app.selected = r.id;
+                        app.sel_member = Some(i);
+                        app.sel_episode = None;
                     }
                 }
             }
@@ -2188,6 +2387,8 @@ fn category_strip(ui: &mut egui::Ui, app: &mut App) {
             if resp.clicked() {
                 app.category = c;
                 app.selected = 0;
+                app.sel_episode = None;
+                app.sel_member = None;
                 app.multi.clear();
                 app.panel = c.panels()[0];
             }

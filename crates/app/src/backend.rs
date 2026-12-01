@@ -1353,30 +1353,89 @@ pub fn core_show_to_row(s: &TvShow, files: &HashMap<Uuid, CoreMediaFile>) -> Row
 
     // Seasons / episodes for the tree UI (Row::seasons).
     for season in &s.seasons {
-        let eps: Vec<crate::model::Episode> = s
+        let mut eps: Vec<crate::model::Episode> = Vec::new();
+        let mut details: Vec<crate::model::EpisodeDetail> = Vec::new();
+        let mut season_eps = s
             .episodes
             .iter()
             .filter(|e| e.season_number == season.season_number)
-            .map(|e| {
-                let f = e.media_files.iter().find_map(|fid| files.get(fid));
-                let runtime = f
-                    .and_then(|f| f.duration.map(|d| format!("{} min", d / 60)))
-                    .unwrap_or_else(|| "-".into());
-                crate::model::Episode {
-                    number: e.episode_number,
-                    title: e.title.clone(),
-                    runtime,
-                    watched: false,
-                    flags: episode_flags(&e.media_files, files),
+            .collect::<Vec<_>>();
+        season_eps.sort_by_key(|e| e.episode_number);
+        for e in season_eps {
+            let f = e.media_files.iter().find_map(|fid| files.get(fid));
+            let runtime = f
+                .and_then(|f| f.duration.map(|d| format!("{} min", d / 60)))
+                .or_else(|| e.runtime.map(|m| format!("{m} min")))
+                .unwrap_or_else(|| "-".into());
+            let flags = episode_flags(&e.media_files, files);
+            eps.push(crate::model::Episode {
+                number: e.episode_number,
+                title: e.title.clone(),
+                runtime: runtime.clone(),
+                watched: e.watched,
+                flags,
+            });
+            // Full details for the Details pane (abstract, aired date,
+            // director, guest stars, fanart, …).
+            let director = e
+                .directors
+                .iter()
+                .map(|p| p.name.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let guest_stars = e
+                .guest_stars
+                .iter()
+                .map(|p| p.name.clone())
+                .collect::<Vec<_>>();
+            let crew = e
+                .writers
+                .iter()
+                .chain(e.crew.iter())
+                .map(|p| format!("{} ({})", p.name, p.role.clone().unwrap_or_else(|| "Crew".into())))
+                .collect::<Vec<_>>();
+            let path = f.map(|f| f.path.clone()).unwrap_or_default();
+            // Episode's own artwork: poster/fanart living next to the video.
+            let mut artwork: Vec<String> = Vec::new();
+            if let Some(dir) = std::path::Path::new(&path).parent() {
+                for (suffix, _kind) in ARTWORK_TYPES {
+                    if suffix.starts_with('-') {
+                        continue;
+                    }
+                    let p = dir.join(suffix);
+                    if p.is_file() {
+                        artwork.push(p.to_string_lossy().into_owned());
+                    }
                 }
-            })
-            .collect();
+            }
+            details.push(crate::model::EpisodeDetail {
+                season: season.season_number,
+                number: e.episode_number,
+                title: e.title.clone(),
+                original_title: e.original_title.clone().unwrap_or_default(),
+                runtime: runtime.clone(),
+                watched: e.watched,
+                flags,
+                plot: e.plot.clone().unwrap_or_else(|| e.outline.clone().unwrap_or_default()),
+                aired: e
+                    .release_date
+                    .map(|d| d.format("%d.%m.%Y").to_string())
+                    .unwrap_or_default(),
+                director,
+                guest_stars,
+                crew,
+                path,
+                artwork,
+            });
+        }
         r.seasons.push(crate::model::Season {
             number: season.season_number,
             year: s.year,
-            plot: String::new(),
+            plot: season.plot.clone().unwrap_or_default(),
             episodes: eps,
+            episode_details: details.clone(),
         });
+        r.episode_details.push(details);
     }
     // Media files of the show + artwork (poster/fanart/season art).
     for fid in &s.media_files {
@@ -1418,11 +1477,46 @@ pub fn core_library_to_laf(
             r.plot = set.plot.clone().unwrap_or_default();
             r.tagline = set.tagline.clone().unwrap_or_default();
             r.runtime = format!("{} movies", set.movie_ids.len());
-            r.members = set
+            // Members (in title order) + per-member details for the Details
+            // pane (abstract, release date, director, actors, fanart, …).
+            let mut ids: Vec<_> = set
                 .movie_ids
                 .iter()
-                .filter_map(|id| m_by_id.get(id).map(|m| m.title.clone()))
+                .filter_map(|id| m_by_id.get(id).map(|m| (m.id, m)))
                 .collect();
+            ids.sort_by(|a, b| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase()));
+            for (_, m) in &ids {
+                r.members.push(m.title.clone());
+                r.member_details.push(crate::model::SetMemberDetail {
+                    title: m.title.clone(),
+                    year: m.year.map(|y| y.to_string()).unwrap_or_default(),
+                    plot: m.plot.clone().unwrap_or_else(|| m.outline.clone().unwrap_or_default()),
+                    certification: m.mpaa.clone().unwrap_or_default(),
+                    runtime: m.runtime.map(|mins| format!("{mins} min")).unwrap_or_default(),
+                    director: m
+                        .directors
+                        .iter()
+                        .map(|p| p.name.clone())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    actors: m.actors.iter().map(|p| p.name.clone()).collect(),
+                    path: m.file_path.clone().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                    artwork: m
+                        .media_files
+                        .iter()
+                        .filter_map(|fid| files.get(fid))
+                        .filter(|f| f.file_type.eq_ignore_ascii_case("POSTER")
+                            || f.file_type.eq_ignore_ascii_case("FANART")
+                            || f.file_type.eq_ignore_ascii_case("BANNER"))
+                        .map(|f| f.path.clone())
+                        .collect(),
+                    external_id: format!(
+                        "TMDB {} · IMDB {}",
+                        m.ids.tmdb_id.unwrap_or_default(),
+                        m.ids.imdb_id.as_deref().unwrap_or("-")
+                    ),
+                });
+            }
             r
         })
         .collect();
@@ -2743,6 +2837,79 @@ mod tests {
             !labels.iter().any(|l| l.eq_ignore_ascii_case("CHARACTERART")),
             "CHARACTERART must NOT be in artwork (Job 4): {labels:?}"
         );
+    }
+
+    /// Job 5: an episode of a TV show carries its full metadata (abstract,
+    /// aired date, guest stars, director) in the row's `episode_details`,
+    /// so the Details pane can render it when the episode row is clicked.
+    #[test]
+    fn episode_row_carries_detail_metadata() {
+        use tmm_core::tvshow::Season as CoreSeason;
+
+        let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+
+        let mut s = TvShow::new();
+        s.title = "Detail Test Show".into();
+        s.plot = Some("A show about details.".into());
+
+        let mut season = CoreSeason::new(1);
+        let mut ep = tmm_core::tvshow::Episode::default();
+        ep.season_number = 1;
+        ep.episode_number = 3;
+        ep.title = "The Pilot".into();
+        ep.plot = Some("The very first episode.".into());
+        ep.release_date = Some(chrono::DateTime::parse_from_rfc3339("2012-08-23T00:00:00Z").unwrap().with_timezone(&chrono::Utc));
+        ep.directors = vec![tmm_core::movie::Person::with_role("Jane Doe", "Director")];
+        ep.guest_stars = vec![tmm_core::movie::Person::new("Bob Guest")];
+        s.seasons.push(season);
+        s.episodes.push(ep);
+
+        let row = core_show_to_row(&s, &files);
+        assert_eq!(row.seasons.len(), 1, "season missing in row");
+        assert_eq!(row.seasons[0].episodes.len(), 1, "episode missing in tree");
+        assert_eq!(row.episode_details.len(), 1, "per-season detail list missing");
+        let d = &row.episode_details[0][0];
+        assert_eq!(d.number, 3);
+        assert_eq!(d.title, "The Pilot");
+        assert_eq!(d.plot, "The very first episode.");
+        assert_eq!(d.aired, "23.08.2012");
+        assert_eq!(d.director, "Jane Doe");
+        assert_eq!(d.guest_stars, vec!["Bob Guest".to_string()]);
+    }
+
+    /// Job 5: a movie inside a Movie set exposes its own metadata (release
+    /// date, director, actors, plot) in the set row's `member_details`,
+    /// parallel to `members`.
+    #[test]
+    fn set_row_carries_member_details() {
+        use tmm_core::movie_set::MovieSet as CoreMovieSet;
+
+        let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+
+        let mut m = Movie::new();
+        m.title = "Franchise Film".into();
+        m.year = Some(1999);
+        m.plot = Some("One film of a franchise.".into());
+        m.mpaa = Some("PG-13".into());
+        m.directors = vec![tmm_core::movie::Person::new("Dir One")];
+        m.actors = vec![tmm_core::movie::Person::with_role("Star One", "The Hero")];
+
+        let mut set = CoreMovieSet::with_name("Franchise");
+        set.add_movie(m.id);
+
+        let m_by_id: HashMap<Uuid, Movie> = [(m.id, m.clone())].into_iter().collect();
+        let (mr, _sr, st) = core_library_to_laf(&[m], &[], &[set], &files);
+        assert!(mr.iter().any(|r| r.title == "Franchise Film"));
+        assert_eq!(st.len(), 1);
+        let row = &st[0];
+        assert_eq!(row.members, vec!["Franchise Film".to_string()]);
+        assert_eq!(row.member_details.len(), 1, "member details missing");
+        let d = &row.member_details[0];
+        assert_eq!(d.year, "1999");
+        assert_eq!(d.plot, "One film of a franchise.");
+        assert_eq!(d.certification, "PG-13");
+        assert_eq!(d.director, "Dir One");
+        assert_eq!(d.actors, vec!["Star One".to_string()]);
     }
 }
 

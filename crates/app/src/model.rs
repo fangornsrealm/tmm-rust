@@ -156,12 +156,42 @@ pub struct Episode {
     pub flags: MediaFlags,
 }
 
+/// Full details of one episode, rendered in the right-hand Details pane when
+/// the user selects an episode row (mirrors the original UI: abstract, aired
+/// date, guest stars, director, fanart, …).
+#[derive(Clone, PartialEq, Default)]
+pub struct EpisodeDetail {
+    pub season: u32,
+    pub number: u32,
+    pub title: String,
+    /// Original (language-specific) title, when different.
+    pub original_title: String,
+    pub runtime: String,
+    pub watched: bool,
+    /// NFO / artwork / subtitle / audio availability of the episode video.
+    pub flags: MediaFlags,
+    pub plot: String,
+    /// Aired date (empty = unknown).
+    pub aired: String,
+    pub director: String,
+    /// Guest stars, in order.
+    pub guest_stars: Vec<String>,
+    /// Other crew (writers, producers, …) as "Name (Role)" strings.
+    pub crew: Vec<String>,
+    /// Path of the episode's video file.
+    pub path: String,
+    /// Paths of this episode's own artwork files (poster, fanart, …).
+    pub artwork: Vec<String>,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Season {
     pub number: u32,
     pub year: Option<i32>,
     pub plot: String,
     pub episodes: Vec<Episode>,
+    /// Full details for each entry of `episodes` (same order).
+    pub episode_details: Vec<EpisodeDetail>,
 }
 
 /// One row of the main table, plus a unique id for selection.
@@ -199,6 +229,29 @@ pub struct Row {
     pub ratings: Vec<Rating>,
     /// Genres from the backend.
     pub genres: Vec<String>,
+    /// TV shows only: full details for the episodes of `seasons` (same
+    /// order), so the Details pane can render them when selected.
+    pub episode_details: Vec<Vec<EpisodeDetail>>,
+    /// Movie sets only: per-member details, parallel to `members`.
+    pub member_details: Vec<SetMemberDetail>,
+}
+
+/// Details of one movie inside a Movie set (the same metadata as a standalone
+/// movie row: abstract, release date, director, actors, fanart, …).
+#[derive(Clone, PartialEq, Default)]
+pub struct SetMemberDetail {
+    pub title: String,
+    pub year: String,
+    pub plot: String,
+    pub certification: String,
+    pub runtime: String,
+    pub director: String,
+    pub actors: Vec<String>,
+    pub path: String,
+    /// Artwork file paths (poster, fanart, …).
+    pub artwork: Vec<String>,
+    /// External IDs line (e.g. "TMDB 123 · IMDB tt011").
+    pub external_id: String,
 }
 
 impl Row {
@@ -228,6 +281,8 @@ impl Row {
             external_id: String::new(),
             ratings: Vec::new(),
             genres: Vec::new(),
+            episode_details: Vec::new(),
+            member_details: Vec::new(),
         }
     }
 }

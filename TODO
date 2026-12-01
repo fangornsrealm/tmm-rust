@@ -1,12 +1,8 @@
 # Todo
 
-Job 5. Every Episode of a TvShow or Movie in a MovieSet is clickable in the original code and has it's own set of metadata that is displayed in the detail part of the main window. At least abstract and air date are displayed. If avaiable also special guest actors, the director, Background Fan art, ...
-
 Job 6. Compare with the original JAVA code in reference_src/tinyMediaManager how to link the available movies and scrape for MovieSets containing them and implement them.
 
 Job 7. The Search Window is editable, but neither pressing enter in the text box nor clicking the search button triggers a Search with the selected scraper and language. Also it does not search an unassigned movie with missing Artwork, NFO, release date, director, actors, ... All it was is the mediainfo data. Implement that that is not sufficient not to start a search. And implement the proper actions when the user is done editing and wants to search.
-
-Job 8. Implement an edit window that is called on the Edit button operations, where the user can change the values that are stored in the details panel. Prefill every edit box with the stored value and provide a "Save" and "Cancel" button. Most important will the the title, the abstract and the release date.
 
 Job 10. Make the list of movies/Tvshows/MovieSets sorted by name by default (Seasons and Episodes of TvShows should be sorted numerically by Season / Episode ID). Introduce columns with release year / air date and the metadata availability bits. Make the entries sortable by each column.
 

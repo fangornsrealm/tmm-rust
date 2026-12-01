@@ -259,6 +259,51 @@ impl eframe::App for TmmRunner {
                         }
                     }
                 }
+                "episode" => {
+                    // Switch to TV shows, expand the first show + season, and
+                    // select the first episode so the Details pane renders the
+                    // episode's metadata (Job 5: abstract, aired date, guest
+                    // stars, director, fanart, …).
+                    use app::Node;
+                    use model::Category;
+                    self.state.category = Category::TvShows;
+                    if let Some(show) = self
+                        .state
+                        .rows
+                        .iter()
+                        .find(|r| r.category == Category::TvShows)
+                    {
+                        let show_id = show.id;
+                        self.state.selected = show_id;
+                        self.state.expanded.insert(Node::Show(show_id));
+                        if let Some(season) = show.seasons.first() {
+                            let snum = season.number;
+                            self.state
+                                .expanded
+                                .insert(Node::Season(show_id, snum));
+                            self.state.sel_episode = Some((snum, 0));
+                        }
+                    }
+                }
+                "setmember" => {
+                    // Switch to Movie sets and select the first member of the
+                    // first set so the Details pane renders the movie's
+                    // metadata (Job 5: abstract, release date, director,
+                    // actors, fanart, …).
+                    use model::Category;
+                    self.state.category = Category::MovieSets;
+                    if let Some(set) = self
+                        .state
+                        .rows
+                        .iter()
+                        .find(|r| r.category == Category::MovieSets)
+                    {
+                        self.state.selected = set.id;
+                        if !set.members.is_empty() {
+                            self.state.sel_member = Some(0);
+                        }
+                    }
+                }
                 other => {
                     eprintln!("unknown --preset '{other}' (use 'search' or 'tvtree')");
                 }
