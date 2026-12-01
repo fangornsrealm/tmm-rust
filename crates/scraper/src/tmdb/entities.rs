@@ -75,6 +75,25 @@ pub struct TmdbMovieDetails {
     pub crew: Vec<TmdbCastMember>,
     pub trailers: Vec<TmdbTrailer>,
     pub posters: Vec<TmdbPoster>,
+    /// The movie's collection / movie-set (TMDB `belongs_to_collection`).
+    /// `None` when the movie is not part of a known collection.
+    pub collection: Option<TmdbCollection>,
+}
+
+/// A TMDB movie collection (a "movie set" / franchise). Mirrors
+/// `org.tinymediamanager.scraper.tmdb.entities.Collection`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TmdbCollection {
+    /// The TMDB collection id.
+    pub collection_id: i64,
+    pub name: String,
+    pub overview: String,
+    /// The release date of the latest part (ISO string, e.g. `"2019-05-01"`).
+    pub release_date: String,
+    /// Poster file path (relative, e.g. `/abc.jpg`).
+    pub poster_path: String,
+    /// Backdrop file path (relative, e.g. `/def.jpg`).
+    pub backdrop_path: String,
 }
 
 // ---------------------------------------------------------------- raw API
@@ -136,6 +155,47 @@ pub(crate) struct DetailsResponse {
     pub(crate) credits: Option<Credits>,
     pub(crate) videos: Option<Videos>,
     pub(crate) images: Option<Images>,
+    #[serde(default, rename = "belongs_to_collection")]
+    pub(crate) collection: Option<ApiCollection>,
+}
+
+/// The `belongs_to_collection` object in a TMDB movie-details response.
+#[derive(Deserialize, Clone, Default)]
+pub(crate) struct ApiCollection {
+    #[serde(default)]
+    pub(crate) id: i64,
+    #[serde(default)]
+    pub(crate) name: String,
+}
+
+/// A TMDB `/collection/{id}` response (a movie set / franchise).
+#[derive(Deserialize, Clone, Debug, Default)]
+pub(crate) struct CollectionResponse {
+    #[serde(default)]
+    pub(crate) id: i64,
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) overview: String,
+    #[serde(default, rename = "release_date")]
+    pub(crate) release_date: String,
+    #[serde(default, rename = "poster_path")]
+    pub(crate) poster_path: String,
+    #[serde(default, rename = "backdrop_path")]
+    pub(crate) backdrop_path: String,
+}
+
+impl From<CollectionResponse> for TmdbCollection {
+    fn from(v: CollectionResponse) -> Self {
+        Self {
+            collection_id: v.id,
+            name: v.name,
+            overview: v.overview,
+            release_date: v.release_date,
+            poster_path: v.poster_path,
+            backdrop_path: v.backdrop_path,
+        }
+    }
 }
 
 #[derive(Deserialize, Clone)]
@@ -242,6 +302,11 @@ impl From<DetailsResponse> for TmdbMovieDetails {
             crew: Vec::new(),
             trailers: Vec::new(),
             posters: Vec::new(),
+            collection: v.collection.filter(|c| c.id > 0).map(|c| TmdbCollection {
+                collection_id: c.id,
+                name: c.name,
+                ..Default::default()
+            }),
         }
     }
 }

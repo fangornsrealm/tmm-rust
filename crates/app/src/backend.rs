@@ -512,6 +512,191 @@ pub fn save_to_storage_scoped(
     )
 }
 
+/// Persist movie sets to the JSON store (`movie_sets/*.json`) and the SQLite
+/// metadata database. Returns a human-readable report.
+pub fn save_movie_sets(
+    storage_dir: &std::path::Path,
+    sets: &[MovieSet],
+) -> String {
+    if sets.is_empty() {
+        return "no movie sets to save".to_string();
+    }
+    let mut n_ok = 0usize;
+    if let Ok(ss) = tmm_storage::movie_set_store::MovieSetStore::new(storage_dir) {
+        for s in sets {
+            if ss.save_movie_set(s).is_ok() {
+                n_ok += 1;
+            }
+        }
+    }
+    if let Ok(db) = open_database(storage_dir) {
+        for s in sets {
+            let _ = db.upsert_movie_set(s);
+        }
+    }
+    format!("saved {n_ok}/{} movie set(s) to {}", sets.len(), storage_dir.display())
+}
+
+/// Link available movies to MovieSets and scrape the missing set metadata
+/// (name, abstract, release year), mirroring the original Java flow
+/// (`MovieAssignMovieSetTask` + `TmdbMetadataProvider` for `MOVIE_SET`):
+///
+/// 1. For every movie that has a TMDB id but no set yet, fetch the movie
+///    details from TMDB and read its `belongs_to_collection`.
+/// 2. Look up an existing MovieSet by collection name/id (or create one).
+/// 3. If the set is missing metadata, scrape it from
+///    `GET /collection/{id}` and fill name / plot / year.
+/// 4. Add the movie to the set, and persist movie + set.
+///
+/// Returns a human-readable report (also shown in the status bar).
+pub fn assign_movies_to_sets(
+    app: &mut crate::app::App,
+    api_key: &str,
+    language: Option<String>,
+) -> String {
+    if api_key.trim().is_empty() {
+        return "Assign movie sets: no TMDB API key configured (Options → TMDB key).".into();
+    }
+    let (movies, _shows, _sets, _files) = load_from_db(&app.storage_dir);
+    let candidates: Vec<&Movie> = movies
+        .iter()
+        .filter(|m| m.ids.tmdb_id.is_some() && m.set.is_none())
+        .collect();
+    if candidates.is_empty() {
+        return "Assign movie sets: no unlinked movies with a TMDB id found.".into();
+    }
+
+    let scraper = tmm_scraper::tmdb::TmdbScraper::new(api_key.to_string());
+    let set_store = match tmm_storage::movie_set_store::MovieSetStore::new(&app.storage_dir) {
+        Ok(s) => s,
+        Err(e) => return format!("Assign movie sets: could not open the movie-set store ({e})."),
+    };
+    let movie_store = match tmm_storage::movie_store::MovieStore::new(&app.storage_dir) {
+        Ok(s) => s,
+        Err(e) => return format!("Assign movie sets: could not open the movie store ({e})."),
+    };
+    let mut sets: Vec<MovieSet> = set_store.list_movie_sets().unwrap_or_default();
+
+    let mut linked = 0usize;
+    let mut scraped = 0usize;
+    let mut errors = 0usize;
+
+    for movie in &candidates {
+        let Some(tmdb_id) = movie.ids.tmdb_id else { continue };
+        let details = match scraper.get_movie_details(tmdb_id) {
+            Ok(d) => d,
+            Err(_) => {
+                errors += 1;
+                continue;
+            }
+        };
+        let Some(col) = details.collection else {
+            // The movie is not part of a TMDB collection — nothing to link.
+            continue;
+        };
+        if col.collection_id == 0 {
+            continue;
+        }
+
+        // 1) Find or create the matching MovieSet (by collection name,
+        //    preferring an existing set that already carries this TMDB id).
+        let col_name = if col.name.is_empty() {
+            format!("Collection {}", col.collection_id)
+        } else {
+            col.name.clone()
+        };
+        let col_key = col_name.to_lowercase().trim().to_string();
+        let idx = sets
+            .iter()
+            .position(|s| {
+                s.name.to_lowercase().trim() == col_key
+                    && (s.tmdb_id == Some(col.collection_id) || s.tmdb_id.is_none())
+            })
+            .or_else(|| {
+                sets.iter()
+                    .position(|s| s.tmdb_id == Some(col.collection_id))
+            });
+        let idx = match idx {
+            Some(i) => i,
+            None => {
+                let mut set = MovieSet::with_name(col_name);
+                set.tmdb_id = Some(col.collection_id);
+                sets.push(set);
+                sets.len() - 1
+            }
+        };
+
+        // 2) Scrape the collection metadata when name/plot/year are still
+        //    missing (GET /collection/{id}).
+        let needs_scrape = sets[idx].plot.is_none() && sets[idx].year.is_none();
+        if needs_scrape {
+            match scraper.get_collection(col.collection_id, language.as_deref()) {
+                Ok(c) => {
+                    let mut upd = MovieSet::with_name(if c.name.is_empty() {
+                        sets[idx].name.clone()
+                    } else {
+                        c.name
+                    });
+                    upd.tmdb_id = Some(c.collection_id);
+                    upd.plot = if c.overview.is_empty() {
+                        None
+                    } else {
+                        Some(c.overview)
+                    };
+                    upd.year = c.release_date.get(..4).and_then(|y| y.parse().ok());
+                    // Preserve any movies already assigned to the set.
+                    for mid in &sets[idx].movie_ids {
+                        upd.add_movie(*mid);
+                    }
+                    if set_store.save_movie_set(&upd).is_ok() {
+                        sets[idx] = upd;
+                        scraped += 1;
+                    } else {
+                        errors += 1;
+                    }
+                }
+                Err(_) => {
+                    // Scrape failed: keep the name-only set (best effort).
+                    if let Err(_) = set_store.save_movie_set(&sets[idx]) {
+                        errors += 1;
+                    }
+                }
+            }
+        } else if let Err(_) = set_store.save_movie_set(&sets[idx]) {
+            // Brand-new set created from the collection stub — persist it.
+            errors += 1;
+        }
+
+        // 3) Link the movie to the set (set name + collection id on the
+        //    movie; the movie id on the set) and persist both.
+        let mut m = (*movie).clone();
+        m.set = Some(sets[idx].name.clone());
+        m.set_tmdb_id = Some(col.collection_id);
+        sets[idx].add_movie(m.id);
+        if movie_store.save_movie(&m).is_ok() {
+            linked += 1;
+        } else {
+            errors += 1;
+        }
+    }
+
+    // 4) Rebuild the UI rows so the newly linked sets show up immediately.
+    let _ = rebuild_rows(app);
+
+    if linked == 0 && scraped == 0 {
+        format!(
+            "Assign movie sets: no changes (scanned {} movie(s), {} error(s)).",
+            candidates.len(),
+            errors
+        )
+    } else {
+        format!(
+            "Assign movie sets: linked {linked} movie(s) into sets, scraped {scraped} set(s) ({} error(s)).",
+            errors
+        )
+    }
+}
+
 /// Load the persisted library from the JSON stores. Returns
 /// (movies, shows, movie_sets, referenced media files).
 pub fn load_from_storage(

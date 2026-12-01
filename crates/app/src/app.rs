@@ -2214,11 +2214,22 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
               "Selected: rename video", "Selected: rename subs", "Selected: merge dups"],
             |app, what| crate::backend::rename_cleanup(app, what));
         ui.add(egui::Separator::default().vertical());
-        dialog_dropdown(ui, app, "new_set", "New movie set",
-            &["From selection", "Blank set"],
+        dialog_dropdown(ui, app, "new_set", "Movie sets",
+            &["New blank set", "Link available movies (TMDB)"],
             |app, what| {
                 app.category = Category::MovieSets;
-                app.status = format!("New movie set – {what} (visual only)");
+                match what {
+                    "New blank set" => {
+                        app.status = "New blank movie set (visual only)".into();
+                    }
+                    "Link available movies (TMDB)" => {
+                        let lang = app.opt_language.trim().to_lowercase();
+                        let lang = if lang.is_empty() { None } else { Some(lang) };
+                        let key = app.opt_tmdb_key.clone();
+                        app.status = crate::backend::assign_movies_to_sets(app, &key, lang);
+                    }
+                    w => app.status = format!("Movie set – {w} (visual only)"),
+                }
             });
         ui.add(egui::Separator::default().vertical());
         dialog_dropdown(ui, app, "help", "Help & options",

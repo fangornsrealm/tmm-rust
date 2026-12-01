@@ -142,6 +142,21 @@ impl TmdbScraper {
         parse_details(&json)
     }
 
+    /// Fetch a TMDB collection (movie set) by id: name, overview, release
+    /// date and poster/backdrop paths. Mirrors the original's
+    /// `CollectionsService.summary` (`/collection/{collection_id}`).
+    pub fn get_collection(&self, collection_id: i64, language: Option<&str>) -> TmdbResult<TmdbCollection> {
+        let mut url = format!("{}/collection/{collection_id}?api_key={}", self.base_url, self.api_key);
+        if let Some(l) = language.map(str::trim).filter(|l| !l.is_empty()) {
+            url.push_str(&format!("&language={}", urlencoding::encode(l)));
+        }
+        let json = reqwest::blocking::get(&url)
+            .map_err(TmdbError::Http)?
+            .text()
+            .map_err(TmdbError::Http)?;
+        parse_collection(&json)
+    }
+
     /// Build a full poster image URL.
     pub fn poster_url(&self, file_path: &str, size: PosterSize) -> Option<String> {
         let path = file_path.trim_start_matches('/');
@@ -416,6 +431,12 @@ pub fn parse_details(json: &str) -> TmdbResult<TmdbMovieDetails> {
     Ok(d)
 }
 
+/// Parse a TMDB `/collection/{id}` response into a [`TmdbCollection`].
+pub fn parse_collection(json: &str) -> TmdbResult<TmdbCollection> {
+    let v: CollectionResponse = serde_json::from_str(json)?;
+    Ok(v.into())
+}
+
 /// Apply TMDB details to a movie, preserving the local file paths.
 pub fn apply_details_to_movie(details: TmdbMovieDetails, movie: &Movie) -> Movie {
     let mut m = movie.clone();
@@ -434,6 +455,14 @@ pub fn apply_details_to_movie(details: TmdbMovieDetails, movie: &Movie) -> Movie
     }
     if !details.original_title.is_empty() {
         m.original_title = Some(details.original_title);
+    }
+    if let Some(c) = &details.collection {
+        if c.collection_id > 0 {
+            m.set_tmdb_id = Some(c.collection_id);
+        }
+        if !c.name.is_empty() {
+            m.set = Some(c.name.clone());
+        }
     }
     if !details.tagline.is_empty() {
         m.tagline = Some(details.tagline);
@@ -743,6 +772,47 @@ mod tests {
         assert_eq!(m.poster_path.as_deref().map(std::path::Path::new), Some(std::path::Path::new("/large.jpg")));
         // Local file path preserved.
         assert_eq!(m.file_path, Some(std::path::PathBuf::from("/movies/inception.mkv")));
+    }
+
+    /// Job 6: a TMDB movie-details response carrying `belongs_to_collection`
+    /// must expose the collection id + name, and `parse_collection` must map
+    /// a `/collection/{id}` response onto a [`TmdbCollection`].
+    #[test]
+    fn movie_details_and_collection_parsing() {
+        let movie_json = r#"{
+            "id": 155,
+            "title": "Inception",
+            "original_title": "Inception",
+            "overview": "A thief who steals corporate secrets.",
+            "release_date": "2010-06-30",
+            "vote_average": 8.4,
+            "vote_count": 10000,
+            "belongs_to_collection": { "id": 4952, "name": "Inception Collection" }
+        }"#;
+        let d = parse_details(movie_json).unwrap();
+        let Some(col) = d.collection.as_ref() else { panic!("collection expected") };
+        assert_eq!(col.collection_id, 4952);
+        assert_eq!(col.name, "Inception Collection");
+
+        let m = apply_details_to_movie(d, &Movie::new());
+        assert_eq!(m.set_tmdb_id, Some(4952));
+        assert_eq!(m.set.as_deref(), Some("Inception Collection"));
+
+        let collection_json = r#"{
+            "id": 4952,
+            "name": "Inception Collection",
+            "overview": "A collection of mind-bending films.",
+            "release_date": "2010-07-15",
+            "poster_path": "/poster.jpg",
+            "backdrop_path": "/fanart.jpg"
+        }"#;
+        let c = parse_collection(collection_json).unwrap();
+        assert_eq!(c.collection_id, 4952);
+        assert_eq!(c.name, "Inception Collection");
+        assert_eq!(c.overview, "A collection of mind-bending films.");
+        assert_eq!(c.release_date, "2010-07-15");
+        assert_eq!(c.poster_path, "/poster.jpg");
+        assert_eq!(c.backdrop_path, "/fanart.jpg");
     }
 
     #[test]
