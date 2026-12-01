@@ -275,6 +275,14 @@ pub struct App {
     pub add_year: String,
     pub del_open: bool,
 
+    // ── Edit details dialog ───────────────────────────────────────────
+    /// Open flag for the Edit details window (Edit → Edit details).
+    pub edit_open: bool,
+    /// Pre-filled working copies of the selected row's stored values.
+    pub edit_title: String,
+    pub edit_plot: String,
+    pub edit_year: String,
+
     // ── Search & Identify dialog ──────────────────────────────────────
     pub search_open: bool,
     /// Entities to identify, in order (their Row ids). The dialog steps
@@ -363,6 +371,10 @@ impl App {
             add_title: String::new(),
             add_year: String::new(),
             del_open: false,
+            edit_open: false,
+            edit_title: String::new(),
+            edit_plot: String::new(),
+            edit_year: String::new(),
             search_open: false,
             search_queue: Vec::new(),
             search_index: 0,
@@ -555,6 +567,58 @@ impl App {
             }
         }
         msg
+    }
+}
+
+impl App {
+    /// Open the Edit details window for the selected entry, pre-filling the
+    /// edit boxes with the values currently stored on that row.
+    pub fn open_edit(&mut self) {
+        let Some(r) = self.selected_row().cloned() else {
+            self.status = "Edit: nothing selected.".into();
+            return;
+        };
+        self.edit_title = r.title.clone();
+        self.edit_plot = r.plot.clone();
+        self.edit_year = r.year.map(|y| y.to_string()).unwrap_or_default();
+        self.edit_open = true;
+    }
+
+    /// Save the Edit details values: persist them to tmm-storage (when the
+    /// row has a UUID) and update the in-memory row immediately.
+    pub fn save_edit(&mut self) {
+        let Some(r) = self.selected_row().cloned() else {
+            self.edit_open = false;
+            return;
+        };
+        let title = self.edit_title.trim().to_string();
+        let plot = self.edit_plot.trim().to_string();
+        let year: Option<i32> = self.edit_year.trim().parse().ok();
+
+        // 1) Persist to storage (movies / TV shows only).
+        let msg = crate::backend::save_details(
+            r.category,
+            &r.uuid,
+            title.as_str(),
+            plot.as_str(),
+            year,
+            &self.storage_dir,
+        );
+
+        // 2) Reflect the changes on the in-memory row so the details panel
+        //    updates without a full refresh.
+        if let Some(row) = self.rows.iter_mut().find(|row| row.id == r.id) {
+            if !title.is_empty() {
+                row.title = title.clone();
+                row.sort_title = title;
+            }
+            row.plot = plot;
+            if year.is_some() {
+                row.year = year;
+            }
+        }
+        self.edit_open = false;
+        self.status = msg;
     }
 }
 
@@ -1130,15 +1194,24 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
                             .iter()
                             .map(|s| glyph(*s))
                             .collect();
-                            tree_row_id(
+                            if tree_row_id(
                                 ui,
                                 ui.id().with("ep").with(r.id).with(s.number).with(ei),
                                 2, false, false, false,
                                 &format!("E{:02} {}", e.number, e.title),
                                 &tail,
                                 Some(&indicators),
-                            );
-                            app.selected = r.id;
+                            ).0
+                            {
+                                // Selecting an episode selects its show (whose
+                                // details the right pane renders). Without the
+                                // `if` guard this line ran on every frame for
+                                // every expanded episode, stomp-writing
+                                // `app.selected` back to the last expanded show
+                                // and undoing the user's click (the flicker-and-
+                                // revert bug).
+                                app.selected = r.id;
+                            }
                         }
                     }
                 }
@@ -1521,6 +1594,53 @@ fn dlg_del(ui: &mut egui::Ui, app: &mut App) {
         });
 }
 
+/// Edit details dialog (Edit → Edit details): prefilled with the stored
+/// values of the selected entry; Save persists them, Cancel discards.
+fn dlg_edit(ui: &mut egui::Ui, app: &mut App) {
+    if !app.edit_open {
+        return;
+    }
+    let title_label = match app.selected_row() {
+        Some(r) => r.title.clone(),
+        None => String::new(),
+    };
+    egui::Window::new(format!("Edit details — {}", if title_label.is_empty() { "entry" } else { title_label.as_str() }))
+        .min_size(egui::vec2(460.0, 0.0))
+        .collapsible(false)
+        .resizable(true)
+        .show(ctx_of(ui), |ui| {
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(70.0, 16.0), egui::Label::new(egui::RichText::new("Title:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.edit_title).hint_text("Title"));
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(70.0, 16.0), egui::Label::new(egui::RichText::new("Year:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.edit_year).hint_text("e.g. 1999").min_size(egui::vec2(80.0, 20.0)));
+            });
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(egui::RichText::new("Plot / abstract:").color(TEXT_DIM)));
+            ui.add(
+                egui::TextEdit::multiline(&mut app.edit_plot)
+                    .hint_text("Abstract")
+                    .desired_width(f32::INFINITY)
+                    .min_size(egui::vec2(0.0, 120.0)),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Cancel")).clicked() {
+                        app.edit_open = false;
+                        app.status = "Edit: cancelled.".into();
+                    }
+                    if ui.add(egui::Button::new("Save")).clicked() {
+                        app.save_edit();
+                    }
+                });
+            });
+        });
+}
+
 // ── Search & Identify dialog ────────────────────────────────────────────
 
 /// A single result row in the middle list of the Search dialog.
@@ -1570,6 +1690,14 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
     // original code searches with default values on open).
     if app.search_auto {
         app.search_auto = false;
+        app.run_search_now();
+    }
+
+    // Enter anywhere (query box, combobox, or the dialog window) triggers
+    // the search with the chosen scraper + language. `key_pressed` is
+    // true on the frame the key went down, so the TextEdit does not swallow
+    // the Enter press.
+    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         app.run_search_now();
     }
 
@@ -1641,7 +1769,6 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
                 if let Some(v) = next_lang {
                     app.search_language = v;
                 }
-                ui.add_space(8.0);
                 // `desired_width` controls a TextEdit's allocated width (a plain
                 // `min_size` is ignored for layout and let the field grow past
                 // the row, clipping the Search button). Chosen so the whole row
@@ -1871,6 +1998,10 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
             |app, what| {
                 let n = app.multi.len();
                 app.status = match what {
+                    "Edit details" | "Selected: edit details" => {
+                        app.open_edit();
+                        return;
+                    }
                     w if w.starts_with("Selected:") => {
                         let action = w.strip_prefix("Selected: ").unwrap_or("");
                         format!("Edit → {action} for {n} selected item(s)")
@@ -2014,6 +2145,7 @@ pub fn ui(ctx: &egui::Context, app: &mut App) {
             dlg_search(ui, app);
             dlg_add(ui, app);
             dlg_del(ui, app);
+            dlg_edit(ui, app);
         });
 }
 

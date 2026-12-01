@@ -1190,6 +1190,9 @@ pub fn core_movie_to_row(m: &Movie, files: &HashMap<Uuid, CoreMediaFile>) -> Row
         if let Some(f) = files.get(fid) {
             if f.file_type.starts_with("VIDEO") {
                 r.media_files.push(core_file_to_laf(f));
+            } else if f.file_type.eq_ignore_ascii_case("CHARACTERART") {
+                // Actor / director head-shots belong to the Cast tab (they are
+                // matched by person name there), NOT the Artwork tab.
             } else {
                 r.artwork.push(Artwork {
                     label: f.file_type.clone(),
@@ -1380,6 +1383,9 @@ pub fn core_show_to_row(s: &TvShow, files: &HashMap<Uuid, CoreMediaFile>) -> Row
         if let Some(f) = files.get(fid) {
             if f.file_type.starts_with("VIDEO") {
                 r.media_files.push(core_file_to_laf(f));
+            } else if f.file_type.eq_ignore_ascii_case("CHARACTERART") {
+                // Actor head-shots render on the Cast tab (matched by name),
+                // not the Artwork tab.
             } else {
                 r.artwork.push(Artwork {
                     label: f.file_type.clone(),
@@ -2075,6 +2081,73 @@ pub fn confirm_match(
     }
 }
 
+/// Persist user-edited details (title / plot / year) for a movie or TV show.
+/// `entity_uuid` is the core UUID; `None`-valued fields are left untouched.
+/// Returns a human-readable status message.
+pub fn save_details(
+    category: crate::model::Category,
+    entity_uuid: &str,
+    title: &str,
+    plot: &str,
+    year: Option<i32>,
+    storage_dir: &std::path::Path,
+) -> String {
+    let Ok(uuid) = uuid::Uuid::parse_str(entity_uuid) else {
+        return "Saved (in-memory only — no storage id).".into();
+    };
+    match category {
+        crate::model::Category::Movies => {
+            let Ok(store) = tmm_storage::movie_store::MovieStore::new(storage_dir) else {
+                return "Saved (in-memory only — movie store unavailable).".into();
+            };
+            let Ok(Some(mut m)) = store.load_movie(&uuid) else {
+                return "Saved (in-memory only — entity not found in storage).".into();
+            };
+            if !title.is_empty() {
+                m.title = title.to_string();
+                m.sort_title = title.to_string();
+            }
+            if !plot.is_empty() {
+                m.plot = Some(plot.to_string());
+            }
+            if let Some(y) = year {
+                m.year = Some(y);
+            }
+            m.touch();
+            match store.save_movie(&m) {
+                Ok(()) => format!("Saved details of '{}'.", m.title),
+                Err(e) => format!("Save failed: {e}"),
+            }
+        }
+        crate::model::Category::TvShows => {
+            let Ok(store) = tmm_storage::tvshow_store::TvShowStore::new(storage_dir) else {
+                return "Saved (in-memory only — TV-show store unavailable).".into();
+            };
+            let Ok(Some(mut s)) = store.load_tvshow(&uuid) else {
+                return "Saved (in-memory only — entity not found in storage).".into();
+            };
+            if !title.is_empty() {
+                s.title = title.to_string();
+                s.sort_title = title.to_string();
+            }
+            if !plot.is_empty() {
+                s.plot = Some(plot.to_string());
+            }
+            if let Some(y) = year {
+                s.year = Some(y);
+            }
+            s.last_modified = chrono::Utc::now();
+            match store.save_tvshow(&s) {
+                Ok(()) => format!("Saved details of '{}'.", s.title),
+                Err(e) => format!("Save failed: {e}"),
+            }
+        }
+        crate::model::Category::MovieSets => {
+            "Saved (in-memory only — set editing not yet persisted).".into()
+        }
+    }
+}
+
 /// Store a hit's provider-specific id into `MediaIds`, using the dedicated
 /// field when the provider has one (tmdb/imdb/tvdb) and the generic `extra`
 /// map otherwise.
@@ -2606,5 +2679,70 @@ pub fn rename_cleanup(app: &mut crate::app::App, what: &str) {
         }
     }
     app.status = msg;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Job 4: a movie's CHARACTERART files must NOT be pushed into
+    /// `Row::artwork` (they belong on the Cast tab), while POSTER / FANART
+    /// entries must still appear.
+    #[test]
+    fn movie_row_excludes_characterart_from_artwork() {
+        let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+        let mut poster = CoreMediaFile::new(std::path::PathBuf::from("/tmp/fake/poster.jpg"));
+        poster.file_type = "POSTER".into();
+        poster.path = "/tmp/fake/poster.jpg".into();
+        let poster_id = poster.id;
+        files.insert(poster_id, poster);
+
+        let mut actor = CoreMediaFile::new(std::path::PathBuf::from("/tmp/fake/.actors/John_Doe.jpg"));
+        actor.file_type = "CHARACTERART".into();
+        actor.path = "/tmp/fake/.actors/John_Doe.jpg".into();
+        let actor_id = actor.id;
+        files.insert(actor_id, actor);
+
+        let mut m = Movie::new();
+        m.title = "Test Movie".into();
+        m.media_files = vec![poster_id, actor_id];
+
+        let row = core_movie_to_row(&m, &files);
+        let labels: Vec<String> = row.artwork.iter().map(|a| a.label.clone()).collect();
+        assert!(labels.contains(&"POSTER".to_string()), "poster missing: {labels:?}");
+        assert!(
+            !labels.iter().any(|l| l.eq_ignore_ascii_case("CHARACTERART")),
+            "CHARACTERART must NOT be in artwork (Job 4): {labels:?}"
+        );
+    }
+
+    /// Job 4 (TV shows): same filter for the show-level artwork vec.
+    #[test]
+    fn show_row_excludes_characterart_from_artwork() {
+        let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+        let mut poster = CoreMediaFile::new(std::path::PathBuf::from("/tmp/fake/poster.jpg"));
+        poster.file_type = "POSTER".into();
+        poster.path = "/tmp/fake/poster.jpg".into();
+        let poster_id = poster.id;
+        files.insert(poster_id, poster);
+
+        let mut actor = CoreMediaFile::new(std::path::PathBuf::from("/tmp/fake/.actors/John_Doe.jpg"));
+        actor.file_type = "CHARACTERART".into();
+        actor.path = "/tmp/fake/.actors/John_Doe.jpg".into();
+        let actor_id = actor.id;
+        files.insert(actor_id, actor);
+
+        let mut s = TvShow::new();
+        s.title = "Test Show".into();
+        s.media_files = vec![poster_id, actor_id];
+
+        let row = core_show_to_row(&s, &files);
+        let labels: Vec<String> = row.artwork.iter().map(|a| a.label.clone()).collect();
+        assert!(labels.contains(&"POSTER".to_string()), "poster missing: {labels:?}");
+        assert!(
+            !labels.iter().any(|l| l.eq_ignore_ascii_case("CHARACTERART")),
+            "CHARACTERART must NOT be in artwork (Job 4): {labels:?}"
+        );
+    }
 }
 

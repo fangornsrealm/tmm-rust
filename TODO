@@ -1,7 +1,5 @@
 # Todo
 
-Job 4. The available actor / director images are displayed in the artwork tab instead of with the person name on the Cast tab.
-
 Job 5. Every Episode of a TvShow or Movie in a MovieSet is clickable in the original code and has it's own set of metadata that is displayed in the detail part of the main window. At least abstract and air date are displayed. If avaiable also special guest actors, the director, Background Fan art, ...
 
 Job 6. Compare with the original JAVA code in reference_src/tinyMediaManager how to link the available movies and scrape for MovieSets containing them and implement them.
@@ -10,8 +8,6 @@ Job 7. The Search Window is editable, but neither pressing enter in the text box
 
 Job 8. Implement an edit window that is called on the Edit button operations, where the user can change the values that are stored in the details panel. Prefill every edit box with the stored value and provide a "Save" and "Cancel" button. Most important will the the title, the abstract and the release date.
 
-Job 9. Implement the "Rename & Cleanup" button operations according to the the original JAVA code in reference_src/tinyMediaManager. The scraper should download the avaiable artwork, actor images, at some point even the trailer, subtitles or audio streams if available. by default they are stored with the media file name and a suffix. The rename and clean operations restructure and rename this. For movies they create a directory for each movie and move all the metadata and the media file to that directory. In side the directory it follows a different naming convention. For TvShows it creates a directory for the series and a subdirectory for each Season. all the Episodes of a season share the season directory. So the naming convention for episodes is different from the convention for movies. There is a third convention for MovieSets.
-
 Job 10. Make the list of movies/Tvshows/MovieSets sorted by name by default (Seasons and Episodes of TvShows should be sorted numerically by Season / Episode ID). Introduce columns with release year / air date and the metadata availability bits. Make the entries sortable by each column.
 
-Job 11. In TvShow list a click to activate another show does stop updating the Details panel at some point. The details shortly flicker, but return to the last working update. When you identified the problem see if the other media types have the same problem.
+Job 12. The Characterart should be displayed in the Cast tab for the names we have an image.
