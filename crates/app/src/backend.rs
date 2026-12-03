@@ -549,6 +549,31 @@ pub fn save_movie_sets(
 ///    `GET /collection/{id}` and fill name / plot / year.
 /// 4. Add the movie to the set, and persist movie + set.
 ///
+/// Job 17: create a brand-new, empty movie set (Java "New blank set" /
+/// `MovieSetSearchAction` starting point) and persist it. Returns a
+/// status-bar message.
+pub fn create_blank_set(app: &mut crate::app::App, name: &str) -> String {
+    use tmm_core::movie_set::MovieSet;
+    let name = name.trim();
+    if name.is_empty() {
+        return "New set: name is empty.".into();
+    }
+    let set = MovieSet::with_name(name);
+    match tmm_storage::movie_set_store::MovieSetStore::new(&app.storage_dir) {
+        Ok(ss) => {
+            if let Err(e) = ss.save_movie_set(&set) {
+                return format!("New set '{name}': save failed: {e}");
+            }
+        }
+        Err(e) => return format!("New set '{name}': could not open the movie-set store ({e})."),
+    }
+    if let Ok(db) = open_database(&app.storage_dir) {
+        let _ = db.upsert_movie_set(&set);
+    }
+    let (nm, ns, nt) = rebuild_rows(app);
+    format!("Created new movie set '{name}'. Library: {nm} movies, {ns} shows, {nt} sets")
+}
+
 /// Returns a human-readable report (also shown in the status bar).
 pub fn assign_movies_to_sets(
     app: &mut crate::app::App,

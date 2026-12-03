@@ -2310,7 +2310,9 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
                 app.category = Category::MovieSets;
                 match what {
                     "New blank set" => {
-                        app.status = "New blank movie set (visual only)".into();
+                        // Job 17: actually create + persist an empty set (name it
+                        // "New set"; rename it via Edit → Edit details).
+                        app.status = crate::backend::create_blank_set(app, "New set");
                     }
                     "Link available movies (TMDB)" => {
                         let lang = app.opt_language.trim().to_lowercase();
