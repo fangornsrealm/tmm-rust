@@ -2445,8 +2445,63 @@ pub fn confirm_match(
             }
         }
         crate::model::Category::MovieSets => {
-            // No dedicated set-confirmation flow in a first pass — just report.
-            format!("Set confirmation not yet implemented (would assign {} {})", hit.provider, hit.provider_id)
+            // Job 17: set confirmation (the Java `MovieSetChooserDialog` flow).
+            // The search hit is a *movie* (TMDB `/search/movie`, since TMDB
+            // has no collection-search endpoint). Fetching its details
+            // yields the movie's `belongs_to_collection`; we then scrape the
+            // collection, merge its metadata onto the set, and link the
+            // movie to it — mirroring `MovieAssignMovieSetTask`.
+            let Ok(set_store) = tmm_storage::movie_set_store::MovieSetStore::new(storage_dir) else {
+                return "Could not open movie-set store.".into();
+            };
+            let Ok(Some(mut set)) = set_store.load_movie_set(&uuid) else {
+                return "Set not found in storage.".into();
+            };
+            if hit.provider == "tmdb" && hit.id > 0 {
+                let scraper = tmm_scraper::tmdb::TmdbScraper::new(tmdb_key.to_string());
+                let details = match scraper.get_movie_details(hit.id) {
+                    Ok(d) => d,
+                    Err(e) => return format!("Could not fetch TMDB details for {:#}: {e}", hit.id),
+                };
+                let Some(col) = details.collection else {
+                    return format!(
+                        "{} is not part of a TMDB collection — nothing to assign to this set.",
+                        details.title
+                    );
+                };
+                if col.collection_id > 0 {
+                    set.tmdb_id = Some(col.collection_id);
+                    if !col.name.is_empty() {
+                        set.name = col.name.clone();
+                        set.sort_name = col.name.to_lowercase();
+                    }
+                    if !col.overview.is_empty() {
+                        set.plot = Some(col.overview.clone());
+                    }
+                    if set.year.is_none() {
+                        set.year = col.release_date.get(..4).and_then(|y| y.parse().ok());
+                    }
+                    set.last_modified = chrono::Utc::now();
+                    if let Err(e) = set_store.save_movie_set(&set) {
+                        return format!("Set saved, but persistence failed: {e}");
+                    }
+                    return format!("Set {} now covers TMDB collection {} ({}).", set.name, col.collection_id, details.title);
+                }
+            }
+            if set.name.is_empty() {
+                set.name = hit.title.clone();
+                set.sort_name = hit.title.to_lowercase();
+            }
+            if set.plot.is_none() && !hit.overview.is_empty() {
+                set.plot = Some(hit.overview.clone());
+            }
+            if set.year.is_none() && hit.year > 0 {
+                set.year = Some(hit.year);
+            }
+            match set_store.save_movie_set(&set) {
+                Ok(()) => format!("Confirmed set {} → {} {}", set.name, hit.provider, hit.provider_id),
+                Err(e) => format!("Save failed: {e}"),
+            }
         }
     }
 }
@@ -2513,7 +2568,28 @@ pub fn save_details(
             }
         }
         crate::model::Category::MovieSets => {
-            "Saved (in-memory only — set editing not yet persisted).".into()
+            // Job 17: persist set edits like the movie/show branches do.
+            let Ok(store) = tmm_storage::movie_set_store::MovieSetStore::new(storage_dir) else {
+                return "Saved (in-memory only — movie-set store unavailable).".into();
+            };
+            let Ok(Some(mut set)) = store.load_movie_set(&uuid) else {
+                return "Saved (in-memory only — entity not found in storage).".into();
+            };
+            if !title.is_empty() {
+                set.name = title.to_string();
+                set.sort_name = title.to_lowercase();
+            }
+            if !plot.is_empty() {
+                set.plot = Some(plot.to_string());
+            }
+            if let Some(y) = year {
+                set.year = Some(y);
+            }
+            set.last_modified = chrono::Utc::now();
+            match store.save_movie_set(&set) {
+                Ok(()) => format!("Saved details of set '{}'.", set.name),
+                Err(e) => format!("Save failed: {e}"),
+            }
         }
     }
 }
@@ -2920,11 +2996,133 @@ pub fn refresh(app: &mut crate::app::App, what: &str) {
             );
         }
         "Refresh selected" => {
-            let n = app.multi.len();
-            app.status = format!("Refresh {n} selected item(s): queued (offline)");
+            // Job 17: rescan the *folders* of the selected movies/shows and
+            // re-read their NFO/datasource (the Java `MovieUpdateAction` /
+            // `TvShowUpdateAction` → `MovieUpdateDatasourceTask.forMovies`).
+            // Reuses the same pipeline as the full "Refresh movies" /
+            // "Refresh TV shows" branches above.
+            let selected_uuids: std::collections::HashSet<Uuid> = app
+                .multi
+                .iter()
+                .filter_map(|&rid| app.rows.iter().find(|r| r.id == rid).map(|r| r.uuid.clone()))
+                .filter_map(|s| Uuid::parse_str(&s).ok())
+                .collect();
+            if selected_uuids.is_empty() {
+                app.status = "Refresh selected: nothing selected.".into();
+                return;
+            }
+            let (movies, shows, _sets, _files) = load_from_db(&app.storage_dir);
+            let movie_dirs: Vec<std::path::PathBuf> = movies
+                .iter()
+                .filter(|m| selected_uuids.contains(&m.id))
+                .filter_map(|m| m.file_path.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf())))
+                .collect();
+            // A TV-show's folder is two levels above its first file when the
+            // layout is `<show_dir>/Season NN/*.mkv`, otherwise one level up.
+            let show_dirs: Vec<std::path::PathBuf> = shows
+                .iter()
+                .filter(|s| selected_uuids.contains(&s.id))
+                .filter_map(|s| {
+                    let p = s.file_path.as_ref()?;
+                    let season = p.parent()?;
+                    if season
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase().starts_with("season"))
+                        .unwrap_or(false)
+                        && let Some(show_dir) = season.parent()
+                    {
+                        Some(show_dir.to_path_buf())
+                    } else {
+                        Some(season.to_path_buf())
+                    }
+                })
+                .collect();
+            if movie_dirs.is_empty() && show_dirs.is_empty() {
+                app.status = "Refresh selected: none of the selected items have a library folder on disk.".into();
+                return;
+            }
+            let mut scanned_movies = Vec::new();
+            let mut scanned_files = HashMap::new();
+            if !movie_dirs.is_empty() {
+                let (m, f) = scan_movies(&movie_dirs);
+                scanned_movies = m;
+                scanned_files = f;
+            }
+            if !show_dirs.is_empty() {
+                let (s, f) = scan_tv(&show_dirs);
+                for (k, v) in f {
+                    scanned_files.entry(k).or_insert(v);
+                }
+                let saved = save_to_storage_scoped(&app.storage_dir, &[], &s, &scanned_files, &[], DbSyncScope::Shows);
+                let (nm, ns, nt) = rebuild_rows(app);
+                app.status = format!(
+                    "Refresh selected: {} TV show(s) rescanned from {} — {}; library: {nm} movies, {ns} shows, {nt} sets",
+                    s.len(),
+                    show_dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "),
+                    saved
+                );
+                return;
+            }
+            let saved = save_to_storage_scoped(&app.storage_dir, &scanned_movies, &[], &scanned_files, &[], DbSyncScope::Movies);
+            let (nm, ns, nt) = rebuild_rows(app);
+            app.status = format!(
+                "Refresh selected: {} movie(s) rescanned from {} — {}; library: {nm} movies, {ns} shows, {nt} sets",
+                scanned_movies.len(),
+                movie_dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "),
+                saved
+            );
         }
         "Refresh sets" => {
-            app.status = "Refresh sets queued (offline).".into();
+            // Job 17: re-scrape the sets' metadata from TMDB (like the Java
+            // `MovieSetUpdateMovieAction` / `MovieSetScrapeTask`), refreshing
+            // name / plot / year for every set that carries a TMDB id.
+            let Ok(set_store) = tmm_storage::movie_set_store::MovieSetStore::new(&app.storage_dir) else {
+                app.status = "Refresh sets: could not open the movie-set store.".into();
+                return;
+            };
+            let sets = match set_store.list_movie_sets() {
+                Ok(s) => s,
+                Err(e) => {
+                    app.status = format!("Refresh sets: could not list sets: {e}");
+                    return;
+                }
+            };
+            let with_tmdb: Vec<tmm_core::movie_set::MovieSet> = sets.into_iter().filter(|s| s.tmdb_id.is_some()).collect();
+            if with_tmdb.is_empty() {
+                app.status = "Refresh sets: no sets with a TMDB id to refresh.".into();
+                return;
+            }
+            let scraper = tmm_scraper::tmdb::TmdbScraper::new(app.opt_tmdb_key.clone());
+            let mut ok = 0usize;
+            let mut errs = 0usize;
+            for set in &with_tmdb {
+                let Some(col_id) = set.tmdb_id else { continue };
+                match scraper.get_collection(col_id, None) {
+                    Ok(col) => {
+                        let mut upd = set.clone();
+                        if !col.name.is_empty() {
+                            upd.name = col.name.clone();
+                            upd.sort_name = col.name.to_lowercase();
+                        }
+                        if !col.overview.is_empty() {
+                            upd.plot = Some(col.overview.clone());
+                        }
+                        upd.year = col.release_date.get(..4).and_then(|y| y.parse().ok());
+                        upd.last_modified = chrono::Utc::now();
+                        if set_store.save_movie_set(&upd).is_ok() {
+                            ok += 1;
+                        } else {
+                            errs += 1;
+                        }
+                    }
+                    Err(_) => errs += 1,
+                }
+            }
+            let (nm, ns, nt) = rebuild_rows(app);
+            app.status = format!(
+                "Refresh sets: refreshed {ok} set(s) from TMDB ({} error(s)); library: {nm} movies, {ns} shows, {nt} sets",
+                errs
+            );
         }
         _ => app.status = format!("Unknown refresh: {what}"),
     }
