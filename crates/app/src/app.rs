@@ -1825,16 +1825,8 @@ fn dlg_add(ui: &mut egui::Ui, app: &mut App) {
                     }
                     if ui.add(egui::Button::new("Add entry")).clicked() {
                         let t = app.add_title.trim().to_string();
-                        if !t.is_empty() {
-                            let id = app.rows.iter().fold(1u64, |m, r| m.max(r.id)) + 1;
-                            let mut row = Row::default_for(app.category, &t, id);
-                            row.year = app.add_year.trim().parse().ok();
-                            app.rows.push(row);
-                            app.selected = id;
-                            app.status = format!("'{t}' added (visual only).");
-                        } else {
-                            app.status = "Add: no title given.".into();
-                        }
+                        let y = app.add_year.trim().parse().ok();
+                        app.status = crate::backend::add_entry(app, &t, y);
                         app.add_open = false;
                         app.add_title.clear();
                         app.add_year.clear();

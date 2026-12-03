@@ -594,6 +594,64 @@ pub fn remove_entry(app: &mut crate::app::App, row_id: u64) -> String {
     format!("Removed '{title}'. Library: {nm} movies, {ns} shows, {nt} sets")
 }
 
+/// Job 17: add a brand-new, empty movie or TV-show to the library + storage
+/// (the "Add entry" dialog). Returns a status-bar message.
+pub fn add_entry(
+    app: &mut crate::app::App,
+    title: &str,
+    year: Option<i32>,
+) -> String {
+    let title = title.trim();
+    if title.is_empty() {
+        return "Add: no title given.".into();
+    }
+    match app.category {
+        crate::model::Category::Movies => {
+            let mut m = tmm_core::movie::Movie::new();
+            m.title = title.to_string();
+            m.sort_title = title.to_string();
+            if let Some(y) = year {
+                m.year = Some(y);
+            }
+            match tmm_storage::movie_store::MovieStore::new(&app.storage_dir) {
+                Ok(ms) => {
+                    if let Err(e) = ms.save_movie(&m) {
+                        return format!("Add '{title}': save failed: {e}");
+                    }
+                }
+                Err(e) => return format!("Add '{title}': could not open the movie store ({e})."),
+            }
+            if let Ok(db) = open_database(&app.storage_dir) {
+                let _ = db.upsert_movie(&m);
+            }
+            let (nm, ns, nt) = rebuild_rows(app);
+            format!("Added movie '{title}'. Library: {nm} movies, {ns} shows, {nt} sets")
+        }
+        crate::model::Category::TvShows => {
+            let mut s = tmm_core::tvshow::TvShow::new();
+            s.title = title.to_string();
+            s.sort_title = title.to_string();
+            if let Some(y) = year {
+                s.year = Some(y);
+            }
+            match tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir) {
+                Ok(ts) => {
+                    if let Err(e) = ts.save_tvshow(&s) {
+                        return format!("Add '{title}': save failed: {e}");
+                    }
+                }
+                Err(e) => return format!("Add '{title}': could not open the TV-show store ({e})."),
+            }
+            if let Ok(db) = open_database(&app.storage_dir) {
+                let _ = db.upsert_tvshow(&s);
+            }
+            let (nm, ns, nt) = rebuild_rows(app);
+            format!("Added TV show '{title}'. Library: {nm} movies, {ns} shows, {nt} sets")
+        }
+        crate::model::Category::MovieSets => crate::backend::create_blank_set(app, title),
+    }
+}
+
 /// Job 17: create a brand-new, empty movie set (Java "New blank set" /
 /// `MovieSetSearchAction` starting point) and persist it. Returns a
 /// status-bar message.
