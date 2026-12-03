@@ -6,6 +6,7 @@ use crate::movie::{Movie, Rating};
 /// Task to fetch ratings for movies from rating providers
 pub struct MovieFetchRatingsTask {
     movies: Vec<Movie>,
+    #[allow(dead_code)] // held for the (stub) implementation
     sources: Vec<String>,
 }
 

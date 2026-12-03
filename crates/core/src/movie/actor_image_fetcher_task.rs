@@ -9,7 +9,9 @@ use crate::movie::{Movie, Person};
 
 /// Task for fetching actor images for a movie
 pub struct MovieActorImageFetcherTask {
+    #[allow(dead_code)] // held for the (stub) implementation
     movie_id: Uuid,
+    #[allow(dead_code)] // held for the (stub) implementation
     persons: HashSet<Person>,
     cleanup: bool,
 }

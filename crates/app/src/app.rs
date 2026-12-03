@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use egui::{Color32, Rounding};
+use egui::{Color32, CornerRadius};
 
 use crate::model::{Category, PanelTab, Row, SortField};
 
@@ -20,6 +20,7 @@ use crate::model::{Category, PanelTab, Row, SortField};
 /// `settings.json` inside the data directory, so state such as the
 /// "Allow adult metadata (TMDB)" checkbox, source, language and — most
 /// importantly — the list of movie / TV-show folders survives restarts.
+#[allow(dead_code)] // persistence model for settings.json; settings currently live on the `App` fields
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     pub source: String,
@@ -133,7 +134,7 @@ const ROW_SEL: Color32  = Color32::from_rgb(52, 78, 118);
 const THUMB: Color32    = Color32::from_rgb(64, 70, 80);
 
 pub fn install_visuals(ctx: &egui::Context) {
-    ctx.style_mut(|s| {
+    ctx.global_style_mut(|s| {
         let mut v = egui::Visuals::dark();
         v.window_fill          = BG;
         v.panel_fill           = BG;
@@ -148,7 +149,7 @@ pub fn install_visuals(ctx: &egui::Context) {
             bg_fill:      PANEL,
             fg_stroke:    egui::Stroke::new(1.0f32, TEXT),
             bg_stroke:    egui::Stroke::new(1.0f32, EDGE),
-            rounding:     Rounding::same(3.0),
+            corner_radius: CornerRadius::same(3),
             expansion:    0.0f32,
         };
         let hov = egui::style::WidgetVisuals {
@@ -156,7 +157,7 @@ pub fn install_visuals(ctx: &egui::Context) {
             bg_fill:      PANEL_HI,
             fg_stroke:    egui::Stroke::new(1.0f32, TEXT),
             bg_stroke:    egui::Stroke::new(1.0f32, ACCENT),
-            rounding:     Rounding::same(3.0),
+            corner_radius: CornerRadius::same(3),
             expansion:    0.0f32,
         };
         let act = egui::style::WidgetVisuals {
@@ -164,7 +165,7 @@ pub fn install_visuals(ctx: &egui::Context) {
             bg_fill:      ROW_SEL,
             fg_stroke:    egui::Stroke::new(1.0f32, TEXT),
             bg_stroke:    egui::Stroke::new(1.0f32, ACCENT),
-            rounding:     Rounding::same(3.0),
+            corner_radius: CornerRadius::same(3),
             expansion:    0.0f32,
         };
         v.widgets.noninteractive = base;
@@ -210,10 +211,11 @@ impl Node {
             Node::Set(a) => *a,
             Node::Member(a, b) => (*a).wrapping_mul(31).wrapping_add(*b as u64),
         };
-        egui::Id::new(format!("node:{tag}:{payload:#x}"))
+        egui::Id::unique(format!("node:{tag}:{payload:#x}"))
     }
 }
 
+#[allow(dead_code)] // several provider-toggle fields are UI state the backend gates on API keys instead
 pub struct App {
     pub icons: Icons,
     /// Artwork images decoded from disk, keyed by file path.
@@ -714,7 +716,7 @@ fn art_box_img(
     ui.painter().rect_filled(rect, 4.0, THUMB);
     match tex {
         Some(tex) => {
-            let s = tex.size();
+            let s = tex.resolution();
             // Fit inside the box, keep aspect ratio, never enlarge.
             let scale = (box_w / s[0] as f32).min(box_h / s[1] as f32).min(1.0);
             let w = s[0] as f32 * scale;
@@ -731,7 +733,7 @@ fn art_box_img(
             }
         }
         None => {
-            ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0f32, EDGE));
+            ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0f32, EDGE), egui::StrokeKind::Middle);
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -819,7 +821,7 @@ fn avatar_box(ui: &mut egui::Ui, app: &mut App, side: f32, path: &str) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
     ui.painter().rect_filled(rect, 6.0, THUMB);
     if let Some(tex) = tex {
-        let s = tex.size();
+        let s = tex.resolution();
         let aspect = if s[1] > 0 { s[0] as f32 / s[1] as f32 } else { 1.0 };
         let w = side.min(side * aspect);
         let h = side.min(side / aspect);
@@ -841,7 +843,7 @@ fn tab_btn(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
         .fill(if active { PANEL_HI } else { Color32::TRANSPARENT })
         .stroke(egui::Stroke::new(if active { 1.0f32 } else { 0.0f32 }, if active { ACCENT } else { EDGE }))
         .min_size(egui::vec2(0.0, 24.0))
-        .rounding(Rounding::same(3.0));
+        .corner_radius(CornerRadius::same(3.0 as u8));
     ui.add(btn).clicked()
 }
 
@@ -1248,7 +1250,7 @@ fn view_cast(ui: &mut egui::Ui, app: &mut App, r: &Row) {
     // keyed by the lower-cased person name.
     let actor_art: std::collections::HashMap<String, String> =
         r.characterart.clone();
-    egui::ScrollArea::vertical().id_source("cast_list").auto_shrink([true, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("cast_list").auto_shrink([true, false]).show(ui, |ui| {
         for (i, (name, role)) in crew.iter().enumerate() {
             if i > 0 {
                 ui.add(egui::Separator::default().horizontal().spacing(6.0));
@@ -1371,7 +1373,7 @@ fn view_trailer(ui: &mut egui::Ui, r: &Row) {
 fn tree_movies(ui: &mut egui::Ui, app: &mut App) {
     let rows = app.visible_rows();
     let ctrl = ui.input(|i| i.modifiers.ctrl);
-    egui::ScrollArea::vertical().id_source("tree_movies").auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("tree_movies").auto_shrink([false, false]).show(ui, |ui| {
         for (i, r) in rows.iter().enumerate() {
             let sel = app.multi.contains(&r.id) || app.selected == r.id;
             // Job 10: year + certification + metadata-availability count
@@ -1382,7 +1384,7 @@ fn tree_movies(ui: &mut egui::Ui, app: &mut App) {
                 r.certification,
                 metadata_bits(r)
             );
-            if tree_row_id(ui, ui.id().with("movie_row").with(i), 0, false, false, sel, r.title.as_str(), &tail, None).0 {
+            if tree_row_id(ui, ui.scope_id().with("movie_row").with(i), 0, false, false, sel, r.title.as_str(), &tail, None).0 {
                 if ctrl {
                     if app.multi.contains(&r.id) {
                         app.multi.remove(&r.id);
@@ -1402,7 +1404,7 @@ fn tree_movies(ui: &mut egui::Ui, app: &mut App) {
 fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
     let rows = app.visible_rows();
     let ctrl = ui.input(|i| i.modifiers.ctrl);
-    egui::ScrollArea::vertical().id_source("tree_tv").auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("tree_tv").auto_shrink([false, false]).show(ui, |ui| {
         for r in &rows {
             let sk = Node::Show(r.id);
             let open = app.expanded.contains(&sk);
@@ -1475,7 +1477,7 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
                             .collect();
                             if tree_row_id(
                                 ui,
-                                ui.id().with("ep").with(r.id).with(s.number).with(ei),
+                                ui.scope_id().with("ep").with(r.id).with(s.number).with(ei),
                                 2, false, false,
                                 app.sel_episode == Some((s.number, ei)),
                                 &format!("E{:02} {}", e.number, e.title),
@@ -1503,7 +1505,7 @@ fn tree_tv(ui: &mut egui::Ui, app: &mut App) {
 fn tree_sets(ui: &mut egui::Ui, app: &mut App) {
     let rows = app.visible_rows();
     let ctrl = ui.input(|i| i.modifiers.ctrl);
-    egui::ScrollArea::vertical().id_source("tree_sets").auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("tree_sets").auto_shrink([false, false]).show(ui, |ui| {
         for r in &rows {
             let sk = Node::Set(r.id);
             let open = app.expanded.contains(&sk);
@@ -1573,7 +1575,7 @@ fn right_pane(ui: &mut egui::Ui, app: &mut App) {
     });
     ui.add_space(4.0);
 
-    egui::ScrollArea::vertical().id_source("details_pane").show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("details_pane").show(ui, |ui| {
         // Clone the row: the view fns may borrow `app` mutably (texture cache).
         let row: Option<Row> = app.selected_row().cloned();
         match row {
@@ -1592,7 +1594,7 @@ fn right_pane(ui: &mut egui::Ui, app: &mut App) {
                 ui.add_space(10.0);
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(150.0, 215.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 4.0, THUMB);
-                ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0f32, EDGE));
+                ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0f32, EDGE), egui::StrokeKind::Middle);
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -1630,7 +1632,7 @@ fn dlg_options(ui: &mut egui::Ui, app: &mut App) {
                 ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("Source:").color(TEXT_DIM)));
                 let cur = app.opt_source.clone();
                 let mut next_src: Option<String> = None;
-                let _ = egui::ComboBox::from_id_source(egui::Id::new("dialog_opts_source"))
+                let _ = egui::ComboBox::from_id_salt("dialog_opts_source")
                     .selected_text(cur.clone())
                     .width(160.0)
                     .show_ui(ui, |ui| {
@@ -1655,7 +1657,7 @@ fn dlg_options(ui: &mut egui::Ui, app: &mut App) {
                 ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("Language:").color(TEXT_DIM)));
                 let cur = app.opt_language.clone();
                 let mut next_lang: Option<String> = None;
-                let _ = egui::ComboBox::from_id_source(egui::Id::new("dialog_opts_language"))
+                let _ = egui::ComboBox::from_id_salt("dialog_opts_language")
                     .selected_text(cur.clone())
                     .width(90.0)
                     .show_ui(ui, |ui| {
@@ -1959,7 +1961,7 @@ fn search_result_row(ui: &mut egui::Ui, selected: bool, h: &crate::model::Search
         );
     }
     // Make the whole row clickable (labels are hover-sense and can't steal it).
-    ui.interact(row_rect, ui.id().with("search_row").with(&h.title).with(h.id), egui::Sense::click())
+    ui.interact(row_rect, ui.scope_id().with("search_row").with(&h.title).with(h.id), egui::Sense::click())
         .clicked()
 }
 
@@ -2010,7 +2012,7 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
                     ("fernsehserien", "Fernsehserien"),
                     ("anidb", "AniDB"),
                 ];
-                let _ = egui::ComboBox::from_id_source(egui::Id::new("search_scraper"))
+                let _ = egui::ComboBox::from_id_salt("search_scraper")
                     .selected_text(cur.clone())
                     .width(150.0)
                     .show_ui(ui, |ui| {
@@ -2029,7 +2031,7 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
                 ui.add_sized(egui::vec2(60.0, 16.0), egui::Label::new(egui::RichText::new("Language:").color(TEXT_DIM)));
                 let cur = app.search_language.clone();
                 let mut next_lang: Option<String> = None;
-                let _ = egui::ComboBox::from_id_source(egui::Id::new("search_language"))
+                let _ = egui::ComboBox::from_id_salt("search_language")
                     .selected_text(cur.clone())
                     .width(110.0)
                     .show_ui(ui, |ui| {
@@ -2066,7 +2068,7 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
                 ui.scope(|ui| {
                     ui.set_width(left_w);
                     ui.set_height(300.0);
-                    egui::Frame::none().fill(PANEL).rounding(Rounding::same(3.0)).show(ui, |ui| {
+                    egui::Frame::NONE.fill(PANEL).corner_radius(CornerRadius::same(3.0 as u8)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.add_space(8.0);
                             ui.add(egui::Label::new(egui::RichText::new("Search result").strong().size(11.0)));
@@ -2093,7 +2095,7 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
                             };
                             ui.add(egui::Label::new(egui::RichText::new(note).color(TEXT_DIM).size(11.0)).wrap_mode(egui::TextWrapMode::Extend));
                         }
-                        egui::ScrollArea::vertical().id_source("search_results").auto_shrink([false, false]).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("search_results").auto_shrink([false, false]).show(ui, |ui| {
                             for (i, h) in app.search_hits.iter().enumerate() {
                                 let sel = app.search_selected == Some(i);
                                 if search_result_row(ui, sel, h) {
@@ -2106,7 +2108,7 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
                 ui.add_space(16.0);
 
                 // right column — preview (poster + title + overview)
-                egui::Frame::none().fill(PANEL).rounding(Rounding::same(3.0)).show(ui, |ui| {
+                egui::Frame::NONE.fill(PANEL).corner_radius(CornerRadius::same(3.0 as u8)).show(ui, |ui| {
                     ui.set_height(300.0);
                     let hit = app.search_selected.and_then(|i| app.search_hits.get(i)).cloned();
                     match hit {
@@ -2117,13 +2119,13 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
                                 if h.poster_url.is_empty() {
                                     let (rect, _) = ui.allocate_exact_size(egui::vec2(poster_w, poster_h), egui::Sense::hover());
                                     ui.painter().rect_filled(rect, 4.0, THUMB);
-                                    ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0f32, EDGE));
+                                    ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0f32, EDGE), egui::StrokeKind::Middle);
                                 } else {
                                     ui.add(
                                         egui::Image::from_uri(h.poster_url.clone())
                                             .max_size(egui::vec2(poster_w, poster_h))
                                             .maintain_aspect_ratio(true)
-                                            .rounding(Rounding::same(4.0)),
+                                            .corner_radius(CornerRadius::same(4.0 as u8)),
                                     );
                                 }
                                 ui.add_space(10.0);
@@ -2215,17 +2217,17 @@ fn dialog_dropdown(
     // Each dropdown gets a unique id (`toolbar_dropdown::<label>`) to
     // dodge egui's id-clash detection. The SVG icon is drawn to the left
     // of the label via the `.icon` hook.
-    let id_src = egui::Id::new(format!("toolbar_dropdown::{label}"));
+    let id_salt = format!("toolbar_dropdown::{label}");
     let width = (label.chars().count() as f32 * 7.0 + 42.0).max(96.0);
     let icons = app.icons.clone();
     let icon_name = icon.to_owned();
 
     let mut chosen: Option<String> = None;
-    egui::ComboBox::from_id_source(id_src)
+    egui::ComboBox::from_id_salt(id_salt)
         .width(width)
         .height(26.0)
         .selected_text(label.to_owned())
-        .icon(move |ui, rect, vis, _, _| {
+        .icon(move |ui, rect, vis, _| {
             // Draw the icon inside `rect`'s left half (the label sits
             // immediately to the right).
             let icons = icons.clone();
@@ -2353,11 +2355,28 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
 
 // ── root ui ────────────────────────────────────────────────────────────
 
-pub fn ui(ctx: &egui::Context, app: &mut App) {
+/// egui 0.38 dropped `Ui::allocate_ui_at_rect`; recreate a child [`Ui`]
+/// pinned to `rect` (top-left origin, top-down layout) and run `add` in it.
+fn ui_with_rect<R>(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    let mut child = child;
+    add(&mut child)
+}
+
+pub fn ui(ui: &mut egui::Ui, app: &mut App) {
     // ── top bar: logo + toolbar (icon buttons) ───────────────────────
-    egui::TopBottomPanel::top("topbar")
-        .frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(8.0, 3.0)))
-        .show(ctx, |ui| {
+    egui::Panel::top("topbar")
+        .resizable(false)
+        .frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::symmetric(8, 3)))
+        .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_height(ui.available_height());
                 toolbar(ui, app);
@@ -2365,16 +2384,17 @@ pub fn ui(ctx: &egui::Context, app: &mut App) {
         });
 
     // ── search + filter row (right-aligned in the top bar) ──────────
-    egui::TopBottomPanel::top("search_bar")
-        .frame(egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(8.0, 2.0)))
-        .show(ctx, |ui| {
+    egui::Panel::top("search_bar")
+        .resizable(false)
+        .frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::symmetric(8, 2)))
+        .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(egui::RichText::new("Filter:").color(TEXT_DIM).size(11.5)));
                     let filters = ["All", "Cert. PG", "Cert. PG-13", "Cert. TV-14", "No trailer", "Missing artwork"];
                     let cur_idx = filters.iter().position(|f| *f == app.filter).unwrap_or(0);
                     let mut idx = cur_idx;
-                    egui::ComboBox::from_id_source(egui::Id::new("filter_combo"))
+                    egui::ComboBox::from_id_salt("filter_combo")
                         .selected_text(filters[cur_idx].to_string())
                         .width(130.0)
                         .show_index(ui, &mut idx, filters.len(), |i| filters[i].to_string());
@@ -2389,10 +2409,11 @@ pub fn ui(ctx: &egui::Context, app: &mut App) {
         });
 
     // ── bottom status bar (kept from before) ─────────────────────────
-    egui::TopBottomPanel::bottom("status")
-        .exact_height(26.0)
-        .frame(egui::Frame::none().fill(EDGE))
-        .show(ctx, |ui| {
+    egui::Panel::bottom("status")
+        .resizable(false)
+        .exact_size(26.0)
+        .frame(egui::Frame::NONE.fill(EDGE))
+        .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let visible = app.visible_rows();
                 ui.add(egui::Label::new(
@@ -2423,9 +2444,9 @@ pub fn ui(ctx: &egui::Context, app: &mut App) {
         });
 
     // ── CENTER: three columns — [ vertical selector | list | detail ] ─
-    egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(BG))
-        .show(ctx, |ui| {
+    egui::CentralPanel::no_frame()
+        .frame(egui::Frame::NONE.fill(BG))
+        .show(ui, |ui| {
             let panel = ui.max_rect();
             let strip_w = 80.0_f32;
             let detail_w = (panel.width() * 0.42).clamp(300.0, 560.0);
@@ -2435,9 +2456,9 @@ pub fn ui(ctx: &egui::Context, app: &mut App) {
             let r_list   = egui::Rect::from_min_max(egui::pos2(panel.min.x + strip_w, panel.min.y), egui::pos2(panel.min.x + strip_w + list_w, panel.max.y));
             let r_detail = egui::Rect::from_min_max(egui::pos2(panel.min.x + strip_w + list_w, panel.min.y), panel.max);
 
-            ui.allocate_ui_at_rect(r_strip,  |ui| category_strip(ui, app));
-            ui.allocate_ui_at_rect(r_list,   |ui| list_pane(ui, app));
-            ui.allocate_ui_at_rect(r_detail, |ui| right_pane(ui, app));
+            ui_with_rect(ui, r_strip,  |ui| category_strip(ui, app));
+            ui_with_rect(ui, r_list,   |ui| list_pane(ui, app));
+            ui_with_rect(ui, r_detail, |ui| right_pane(ui, app));
 
             dlg_options(ui, app);
             dlg_search(ui, app);
@@ -2461,9 +2482,10 @@ fn category_strip(ui: &mut egui::Ui, app: &mut App) {
             if active {
                 ui.painter().rect(
                     resp.rect.shrink(4.0),
-                    Rounding::same(5.0),
+                    CornerRadius::same(5),
                     ROW_SEL,
                     egui::Stroke::new(1.5f32, ACCENT),
+                    egui::StrokeKind::Middle,
                 );
             }
             let c_center = resp.rect.center();

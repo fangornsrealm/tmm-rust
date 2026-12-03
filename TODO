@@ -1,8 +1,10 @@
 # Todo
 
-Job 15. The Search does not display results. If it finds some or not. It only displays an error if the scraper requires an API key and has none congifured.
+Job 16. TMDB does not require an API key when using the original code. Also I was granted an API key from omdb and entered the full URL as well as only the key and still get the message that it is an invalid API key.
 
-Job 16. TMDB does not require an API key for the original code. Check with the JAVA code which of the scrapers actually cannot work without an API key and only enforce it for them.
-
-Job 17. put the default storage of the Configuration and the database into a directory of the users HOME directory. For example under ~/.local/share/tmm-rust/. Add the routines to determine that under all circumstances and create it if necessary.
-
+Environment="OLLAMA_HOST=0.0.0.0:11434"
+Environment="OLLAMA_VULKAN=1"
+Environment="OLLAMA_FLASH_ATTENTION=1"
+Environment="OLLAMA_CONTEXT_LENGTH=262144"
+Environment="OLLAMA_KEEP_ALIVE=15m"
+Environment="OLLAMA_KV_CACHE_TYPE=q8_0"

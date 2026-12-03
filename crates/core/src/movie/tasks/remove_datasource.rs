@@ -4,6 +4,7 @@ use anyhow::Result;
 
 /// Task to remove a data source and all movies from it
 pub struct MovieRemoveDatasourceTask {
+    #[allow(dead_code)] // held for the (stub) implementation
     datasource: String,
 }
 

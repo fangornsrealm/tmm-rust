@@ -278,7 +278,7 @@ pub struct MovieRenameResult {
 pub fn rename_movie(input: &MovieRenameInput) -> Result<MovieRenameResult> {
     let MovieRenameInput {
         movie,
-        movie_folder,
+        movie_folder: _,
         data_source_root,
         files,
         profile,

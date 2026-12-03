@@ -86,10 +86,12 @@ pub struct OmdbSeasonEpisode {
 
 #[derive(Deserialize)]
 pub(crate) struct RawSearchResponse {
+    #[allow(dead_code)] // part of the API response shape, not used directly
     #[serde(default)]
     pub total: Option<String>,
     #[serde(default, rename = "Search")]
     pub search: Vec<RawSearchEntry>,
+    #[allow(dead_code)] // part of the API response shape, not used directly
     #[serde(default)]
     pub response: Option<String>,
 }

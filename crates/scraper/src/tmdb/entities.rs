@@ -435,6 +435,7 @@ pub(crate) struct ShowDetailsResponse {
     pub(crate) vote_count: u32,
     pub(crate) external_ids: Option<ExternalIds>,
     pub(crate) credits: Option<Credits>,
+    #[allow(dead_code)] // part of the API response shape, not used directly
     pub(crate) videos: Option<Videos>,
     pub(crate) images: Option<ShowImages>,
 }

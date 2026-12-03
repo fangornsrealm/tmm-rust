@@ -78,6 +78,7 @@ pub struct MpdbPerson {
 
 #[derive(Deserialize)]
 pub(crate) struct RawGenre {
+    #[allow(dead_code)] // part of the API response shape, not used directly
     #[serde(default)]
     pub id: Option<u32>,
     #[serde(default)]
@@ -86,6 +87,7 @@ pub(crate) struct RawGenre {
 
 #[derive(Deserialize)]
 pub(crate) struct RawStudio {
+    #[allow(dead_code)] // part of the API response shape, not used directly
     #[serde(default)]
     pub id: Option<u32>,
     #[serde(default)]

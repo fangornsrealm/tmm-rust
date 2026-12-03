@@ -123,7 +123,7 @@ pub struct TsdShowDetails {
 // ---------------------------------------------------------------- raw API
 
 #[derive(Deserialize)]
-pub(crate) struct RawLeagues {
+pub struct RawLeagues {
     #[serde(default)]
     pub leagues: Vec<TsdLeagueDetail>,
 }

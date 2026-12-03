@@ -5,6 +5,7 @@ use crate::movie::{Movie, Trailer};
 
 /// Task to download the best trailer for a movie
 pub struct MovieTrailerDownloadTask {
+    #[allow(dead_code)] // held for the (stub) implementation
     movie: Movie,
 }
 

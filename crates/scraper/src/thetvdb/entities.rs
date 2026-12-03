@@ -104,6 +104,7 @@ pub struct TvdvRemoteIds {
 
 #[derive(Deserialize)]
 pub(crate) struct RawResponse<T> {
+    #[allow(dead_code)] // part of the API response shape, not used directly
     #[serde(default)]
     pub status: Option<String>,
     pub data: Option<T>,

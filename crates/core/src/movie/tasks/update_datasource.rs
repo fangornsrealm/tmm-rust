@@ -15,9 +15,12 @@ pub enum UpdateMode {
 
 /// Task to update movie datasource - scans folders and parses NFO files
 pub struct MovieUpdateDatasourceTask {
+    #[allow(dead_code)] // held for the (stub) implementation
     data_sources: Vec<PathBuf>,
+    #[allow(dead_code)] // held for the (stub) implementation
     folders: Vec<PathBuf>,
     paths: Vec<PathBuf>,
+    #[allow(dead_code)] // held for the (stub) implementation
     update_mode: UpdateMode,
 }
 

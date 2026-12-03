@@ -6,7 +6,9 @@ use crate::movie::Movie;
 /// Parameters for movie scraping
 pub struct MovieScrapeParams {
     movies_to_scrape: Vec<Movie>,
+    #[allow(dead_code)] // held for the (stub) implementation
     search_and_scrape_options: MovieSearchAndScrapeOptions,
+    #[allow(dead_code)] // held for the (stub) implementation
     scraper_metadata_config: Vec<ScraperMetadataConfig>,
     do_search: bool,
     overwrite_existing_items: bool,

@@ -233,7 +233,7 @@ struct TmmRunner {
 }
 
 impl eframe::App for TmmRunner {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // One-shot preset (driven by `--preset`).
         if let Some(p) = self.preset.take() {
             match p.as_str() {
@@ -347,7 +347,7 @@ impl eframe::App for TmmRunner {
         }
 
         // Build the LAF.
-        app::ui(ctx, &mut self.state);
+        app::ui(ui, &mut self.state);
 
         // Second pass: register the screenshot callback (it fires inside
         // egui_glow's paint pass, after all UI meshes, when the GL buffer
@@ -365,7 +365,7 @@ impl eframe::App for TmmRunner {
                 let img = painter.read_screen_rgba([w, h]);
                 let n = w as usize * h as usize;
                 let mut buf = vec![0u8; n * 4];
-                for (dst, px) in buf.chunks_exact_mut(4).zip(img.pixels) {
+                for (dst, px) in buf.chunks_exact_mut(4).zip(img.pixels()) {
                     dst[0] = px.r();
                     dst[1] = px.g();
                     dst[2] = px.b();
@@ -387,10 +387,10 @@ impl eframe::App for TmmRunner {
             let cb_arc = std::sync::Arc::new(cb);
             // Use an Area (not a second CentralPanel) so it doesn't cull
             // or clip the app's own central panel.
-            egui::Area::new(egui::Id::new("screenshot_cb"))
+            egui::Area::new(egui::Id::unique("screenshot_cb"))
                 .order(egui::Order::Middle)
                 .fixed_pos(egui::pos2(0.5, 0.5))
-                .show(ctx, |ui| {
+                .show(ui.ctx(), |ui| {
                     let tiny = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     ui.painter().add(egui::Shape::Callback(egui::PaintCallback {
                         rect: tiny,
@@ -399,6 +399,6 @@ impl eframe::App for TmmRunner {
                 });
         }
 
-        ctx.request_repaint();
+        ui.ctx().request_repaint();
     }
 }

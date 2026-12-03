@@ -222,6 +222,7 @@ pub(crate) struct RawCast {
 pub(crate) struct RawCrew {
     #[serde(default)]
     pub person: RawPerson,
+    #[allow(dead_code)] // part of the API response shape, not used directly
     #[serde(default)]
     pub job: String,
 }

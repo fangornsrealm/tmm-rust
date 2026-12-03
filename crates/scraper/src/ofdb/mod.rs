@@ -103,6 +103,7 @@ impl OfdbScraper {
         Ok(body)
     }
 
+    #[allow(dead_code)] // helper for building absolute ofdb URLs; reserved for future use
     fn absolute(&self, path: &str) -> String {
         let p = path.trim_start_matches("./").trim_start_matches(' ');
         if p.starts_with("http") {
@@ -153,7 +154,7 @@ impl OfdbScraper {
 /// `cleanSearch` (drops "der|die|das|the|a" and punctuation).
 pub fn clean_search(query: &str) -> String {
     let lowered = query.to_lowercase();
-    let mut words = lowered
+    let words = lowered
         .split_whitespace()
         .filter(|w| !matches!(*w, "der" | "die" | "das" | "the" | "a" | "an"));
     let out: Vec<&str> = words.collect();

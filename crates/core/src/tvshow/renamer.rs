@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 
 use crate::media_file::MediaFile;
 use crate::tvshow::TvShow;
@@ -257,6 +257,7 @@ pub struct TvShowRenameResult {
     pub deleted_paths: Vec<PathBuf>,
 }
 
+#[allow(dead_code)] // helper for future SxxExx formatting
 fn pad2(n: u32) -> String {
     format!("{n:02}")
 }

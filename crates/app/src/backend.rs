@@ -2805,7 +2805,7 @@ pub fn download_selected_missing_artwork(
     if ids.is_empty() {
         return "Download missing: nothing selected.".into();
     }
-    let (movies, shows, _sets, files) = load_from_db(&app.storage_dir);
+    let (movies, _shows, _sets, files) = load_from_db(&app.storage_dir);
     let scraper = tmm_scraper::tmdb::TmdbScraper::new(tmdb_key.to_string());
     let mut downloaded = 0usize;
     let mut missing = 0usize;
@@ -3229,6 +3229,38 @@ pub fn rename_cleanup(app: &mut crate::app::App, what: &str) {
 mod tests {
     use super::*;
 
+    /// Job 16: a provider that needs a key (OMDb) returns a non-fatal
+    /// *warning* when no key is configured — never a hard error — so the
+    /// Search dialog still shows "no results" (plus the note) rather than
+    /// an error, and Universal can keep showing the other providers.
+    #[test]
+    fn omdb_without_key_is_a_warning_not_an_error() {
+        let keys = ProviderKeys::default();
+        let o = run_search(crate::model::Category::Movies, "omdb", "inception", None, &keys);
+        assert!(o.hits.is_empty());
+        assert!(o.error.is_none(), "no-key providers must warn, not error: {:?}/{:?}", o.error, o.warnings);
+        assert!(o.warnings.iter().any(|w| w.contains("OMDb")), "expected an OMDb warning, got {:?}", o.warnings);
+    }
+
+    /// Job 16: TheSportsDB ships a free key in the scraper, so (unlike the
+    /// other key-based providers) its search function takes no key gate — the
+    /// empty-key early-return was removed. Assert the scraper itself resolves
+    /// to a usable key when none is supplied.
+    #[test]
+    fn thesportsdb_scraper_falls_back_to_a_free_key() {
+        let s = tmm_scraper::thesportsdb::TheSportsDbScraper::new(String::new());
+        assert!(!s.api_key().is_empty(), "TheSportsDB must always have a key (bundled fallback)");
+    }
+
+    /// Job 15: an unknown provider is a hard error (never silently empty).
+    #[test]
+    fn unknown_provider_is_an_error() {
+        let keys = ProviderKeys::default();
+        let o = run_search(crate::model::Category::Movies, "bogus", "x", None, &keys);
+        assert!(o.hits.is_empty());
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("Unknown provider")));
+    }
+
     /// Job 4: a movie's CHARACTERART files must NOT be pushed into
     /// `Row::artwork` (they belong on the Cast tab), while POSTER / FANART
     /// entries must still appear.
@@ -3323,13 +3355,13 @@ mod tests {
     fn episode_row_carries_detail_metadata() {
         use tmm_core::tvshow::Season as CoreSeason;
 
-        let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+        let files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
 
         let mut s = TvShow::new();
         s.title = "Detail Test Show".into();
         s.plot = Some("A show about details.".into());
 
-        let mut season = CoreSeason::new(1);
+        let season = CoreSeason::new(1);
         let mut ep = tmm_core::tvshow::Episode::default();
         ep.season_number = 1;
         ep.episode_number = 3;
@@ -3361,7 +3393,7 @@ mod tests {
     fn set_row_carries_member_details() {
         use tmm_core::movie_set::MovieSet as CoreMovieSet;
 
-        let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+        let files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
 
         let mut m = Movie::new();
         m.title = "Franchise Film".into();
@@ -3374,7 +3406,7 @@ mod tests {
         let mut set = CoreMovieSet::with_name("Franchise");
         set.add_movie(m.id);
 
-        let m_by_id: HashMap<Uuid, Movie> = [(m.id, m.clone())].into_iter().collect();
+        let _m_by_id: HashMap<Uuid, Movie> = [(m.id, m.clone())].into_iter().collect();
         let (mr, _sr, st) = core_library_to_laf(&[m], &[], &[set], &files);
         assert!(mr.iter().any(|r| r.title == "Franchise Film"));
         assert_eq!(st.len(), 1);

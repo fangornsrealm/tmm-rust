@@ -78,6 +78,7 @@ impl Default for CacheType {
 /// Image cache for managing scaled and cached images.
 #[derive(Debug, Clone)]
 pub struct ImageCache {
+    #[allow(dead_code)] // held to own/record the cache dir location
     cache_dir: PathBuf,
 }
 

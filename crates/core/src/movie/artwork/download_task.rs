@@ -7,6 +7,7 @@ use anyhow::Result;
 
 /// Task for downloading missing artwork for a movie
 pub struct MovieMissingArtworkDownloadTask {
+    #[allow(dead_code)] // held for the (stub) implementation
     movie_id: Uuid,
 }
 
@@ -24,6 +25,7 @@ impl MovieMissingArtworkDownloadTask {
 
 /// Task for downloading missing artwork for a movie set
 pub struct MovieSetMissingArtworkDownloadTask {
+    #[allow(dead_code)] // held for the (stub) implementation
     movie_set_id: Uuid,
 }
 

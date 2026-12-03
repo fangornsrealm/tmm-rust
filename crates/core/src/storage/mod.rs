@@ -12,6 +12,7 @@ pub enum StorageError {
 }
 
 pub struct Storage {
+    #[allow(dead_code)] // held to own/record the data dir location
     data_dir: std::path::PathBuf,
 }
 
