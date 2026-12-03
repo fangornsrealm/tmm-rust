@@ -334,6 +334,138 @@ impl Movie {
         self.last_modified = Utc::now();
     }
 
+    /// Merge the metadata of `other` into `self`, filling in every empty /
+    /// missing field and unioning the list fields — mirroring the original
+    /// Java `Movie.merge(Movie other)`. Crucial properties that identify the
+    /// local copy (`id`, `file_path`, paths, `media_files` *of other* are
+    /// added, `date_added` etc.) are preserved on `self`.
+    pub fn merge_from(&mut self, other: &Movie) {
+        if other.id == self.id {
+            return;
+        }
+        let fill = |s: &mut Option<String>, o: Option<&String>| {
+            if s.as_deref().map(str::is_empty).unwrap_or(true) {
+                *s = o.filter(|v| !v.is_empty()).cloned();
+            }
+        };
+        if self.title.is_empty() {
+            self.title = other.title.clone();
+        }
+        if self.sort_title.is_empty() {
+            self.sort_title = other.sort_title.clone();
+        }
+        fill(&mut self.original_title, other.original_title.as_ref());
+        if self.year.is_none() {
+            self.year = other.year;
+        }
+        if self.release_date.is_none() {
+            self.release_date = other.release_date;
+        }
+        if self.runtime.is_none() || self.runtime == Some(0) {
+            self.runtime = other.runtime;
+        }
+        fill(&mut self.outline, other.outline.as_ref());
+        fill(&mut self.plot, other.plot.as_ref());
+        fill(&mut self.tagline, other.tagline.as_ref());
+        fill(&mut self.critic_rating, other.critic_rating.as_ref());
+        fill(&mut self.studio, other.studio.as_ref());
+        fill(&mut self.mpaa, other.mpaa.as_ref());
+        fill(&mut self.edition, other.edition.as_ref());
+        fill(&mut self.language, other.language.as_ref());
+        fill(&mut self.set, other.set.as_ref());
+        if self.set_tmdb_id.is_none() {
+            self.set_tmdb_id = other.set_tmdb_id;
+        }
+        if self.top250 == 0 {
+            self.top250 = other.top250;
+        }
+        fill(&mut self.english_title, other.english_title.as_ref());
+        fill(&mut self.note, other.note.as_ref());
+        fill(&mut self.source, other.source.as_ref());
+        self.watched = self.watched || other.watched;
+        self.play_count = self.play_count.max(other.play_count);
+        if self.last_played.is_none() {
+            self.last_played = other.last_played;
+        }
+
+        // Ids: keep self's, take other's for any missing provider key.
+        if self.ids.imdb_id.is_none() {
+            self.ids.imdb_id = other.ids.imdb_id.clone();
+        }
+        if self.ids.tmdb_id.is_none() {
+            self.ids.tmdb_id = other.ids.tmdb_id;
+        }
+        if self.ids.tvdb_id.is_none() {
+            self.ids.tvdb_id = other.ids.tvdb_id;
+        }
+        for (k, v) in &other.ids.extra {
+            self.ids.extra.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+
+        // Union the list fields (de-duplicated by content).
+        for g in &other.genres {
+            if !self.genres.contains(g) {
+                self.genres.push(g.clone());
+            }
+        }
+        for c in &other.countries {
+            if !self.countries.contains(c) {
+                self.countries.push(c.clone());
+            }
+        }
+        for t in &other.tags {
+            if !self.tags.contains(t) {
+                self.tags.push(t.clone());
+            }
+        }
+        for p in &other.actors {
+            if !self.actors.iter().any(|a| a.name == p.name) {
+                self.actors.push(p.clone());
+            }
+        }
+        for p in &other.directors {
+            if !self.directors.iter().any(|a| a.name == p.name) {
+                self.directors.push(p.clone());
+            }
+        }
+        for p in &other.writers {
+            if !self.writers.iter().any(|a| a.name == p.name) {
+                self.writers.push(p.clone());
+            }
+        }
+        for p in &other.crew {
+            if !self.crew.iter().any(|a| a.name == p.name) {
+                self.crew.push(p.clone());
+            }
+        }
+        for s in &other.showlinks {
+            if !self.showlinks.contains(s) {
+                self.showlinks.push(s.clone());
+            }
+        }
+        for r in &other.ratings {
+            if !self.ratings.iter().any(|x| x.source == r.source) {
+                self.ratings.push(r.clone());
+            }
+        }
+        for tr in &other.trailers {
+            if !tr.url.is_empty() && !self.trailers.iter().any(|t| t.url == tr.url) {
+                self.trailers.push(tr.clone());
+            }
+        }
+        for a in &other.artwork {
+            if !a.url.is_empty() && !self.artwork.iter().any(|x| x.url == a.url) {
+                self.artwork.push(a.clone());
+            }
+        }
+        for f in &other.media_files {
+            if !self.media_files.contains(f) {
+                self.media_files.push(*f);
+            }
+        }
+        self.touch();
+    }
+
     /// Create a movie entity from a folder (used during data source scanning).
     pub fn from_folder(folder: &Path) -> Self {
         let mut movie = Self::new();
@@ -369,5 +501,28 @@ mod tests {
         m.ratings.push(Rating { source: "User".into(), value: 1.0, votes: None, user: true, ..Default::default() });
         m.ratings.push(Rating { source: "IMDb".into(), value: 8.4, votes: Some(1000), user: false, ..Default::default() });
         assert_eq!(m.get_best_rating().unwrap().source, "IMDb");
+    }
+
+    #[test]
+    fn test_merge_from_fills_empty_fields_and_unions_lists() {
+        let mut m = Movie::new();
+        m.title = "Inception".into();
+        m.ids.imdb_id = Some("tt1375666".into());
+        m.genres.push("Sci-Fi".into());
+
+        let mut other = Movie::new();
+        other.title = "Inception (2010)".into();
+        other.year = Some(2010);
+        other.ids.tmdb_id = Some(27205);
+        other.ids.imdb_id = Some("tt999".into()); // must NOT overwrite self's
+        other.genres.push("Action".into());
+        other.genres.push("Sci-Fi".into()); // duplicate, not added twice
+
+        m.merge_from(&other);
+        assert_eq!(m.title, "Inception"); // kept
+        assert_eq!(m.ids.imdb_id.as_deref(), Some("tt1375666"));
+        assert_eq!(m.ids.tmdb_id, Some(27205));
+        assert_eq!(m.year, Some(2010));
+        assert_eq!(m.genres, vec!["Sci-Fi".to_string(), "Action".to_string()]);
     }
 }

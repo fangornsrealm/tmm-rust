@@ -3128,6 +3128,179 @@ pub fn refresh(app: &mut crate::app::App, what: &str) {
     }
 }
 
+/// All provider-id keys a movie carries (mirrors the Java
+/// `MovieList.searchDuplicates` key set, minus the `tmdbcol`/`tmdbset`
+/// social keys and blank/"0" values).
+fn movie_id_keys(m: &Movie) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(v) = m.ids.imdb_id.clone().filter(|v| !v.is_empty() && *v != "0") {
+        keys.push(format!("imdb:{v}"));
+    }
+    if let Some(v) = m.ids.tmdb_id.filter(|v| *v > 0) {
+        keys.push(format!("tmdb:{v}"));
+    }
+    if let Some(v) = m.ids.tvdb_id.filter(|v| *v > 0) {
+        keys.push(format!("tvdb:{v}"));
+    }
+    for (k, v) in &m.ids.extra {
+        if !v.is_empty() && v != "0" {
+            keys.push(format!("{k}:{v}"));
+        }
+    }
+    keys
+}
+
+/// Group movies by shared provider ids and merge each group of 2+ into the
+/// "best" member. Returns (groups_merged, losers_to_delete, kept_movies,
+/// loser_id → winner_id reassignment map).
+fn merge_duplicates_movies(
+    movies: &[Movie],
+) -> (usize, Vec<Uuid>, Vec<Movie>, std::collections::HashMap<Uuid, Uuid>) {
+    use std::collections::HashMap;
+    let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, m) in movies.iter().enumerate() {
+        for k in movie_id_keys(m) {
+            by_key.entry(k).or_default().push(i);
+        }
+    }
+    // Union-find over movie indices that share any id key.
+    let mut parent: Vec<usize> = (0..movies.len()).collect();
+    let find = |p: &mut Vec<usize>, mut x: usize| -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    };
+    for indices in by_key.values() {
+        if indices.len() < 2 {
+            continue;
+        }
+        let root = find(&mut parent, indices[0]);
+        for &i in &indices[1..] {
+            let r = find(&mut parent, i);
+            parent[r] = root;
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..movies.len() {
+        groups.entry(find(&mut parent, i)).or_default().push(i);
+    }
+    let mut losers: Vec<Uuid> = Vec::new();
+    let mut kept: Vec<Movie> = Vec::new();
+    let mut reassign: HashMap<Uuid, Uuid> = HashMap::new();
+    let mut merged = 0usize;
+    for (_, idxs) in groups {
+        if idxs.len() < 2 {
+            continue;
+        }
+        // Best member: has a TMDB id, then most media files, then most
+        // metadata (genres+actors+crew).
+        let score = |i: usize| {
+            let m = &movies[i];
+            (m.ids.tmdb_id.is_some() as u32, m.media_files.len() as u32, m.genres.len() as u32 + m.actors.len() as u32 + m.crew.len() as u32)
+        };
+        let mut best = idxs[0];
+        for &i in &idxs[1..] {
+            if score(i) > score(best) {
+                best = i;
+            }
+        }
+        let mut winner = movies[best].clone();
+        for &i in &idxs {
+            if i == best {
+                continue;
+            }
+            let loser = &movies[i];
+            winner.merge_from(loser);
+            losers.push(loser.id);
+            reassign.insert(loser.id, winner.id);
+        }
+        kept.push(winner);
+        merged += 1;
+    }
+    (merged, losers, kept, reassign)
+}
+
+/// Same as [`merge_duplicates_movies`] for TV shows. Returns
+/// (groups_merged, loser_ids, kept_shows).
+fn merge_duplicates_shows(shows: &[TvShow]) -> (usize, Vec<Uuid>, Vec<TvShow>) {
+    use std::collections::HashMap;
+    let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, s) in shows.iter().enumerate() {
+        let mut keys: Vec<String> = Vec::new();
+        if let Some(v) = s.ids.imdb_id.clone().filter(|v| !v.is_empty() && *v != "0") {
+            keys.push(format!("imdb:{v}"));
+        }
+        if let Some(v) = s.ids.tmdb_id.filter(|v| *v > 0) {
+            keys.push(format!("tmdb:{v}"));
+        }
+        if let Some(v) = s.ids.tvdb_id.filter(|v| *v > 0) {
+            keys.push(format!("tvdb:{v}"));
+        }
+        for (k, v) in &s.ids.extra {
+            if !v.is_empty() && v != "0" {
+                keys.push(format!("{k}:{v}"));
+            }
+        }
+        for k in keys {
+            by_key.entry(k).or_default().push(i);
+        }
+    }
+    let mut parent: Vec<usize> = (0..shows.len()).collect();
+    let find = |p: &mut Vec<usize>, mut x: usize| -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    };
+    for indices in by_key.values() {
+        if indices.len() < 2 {
+            continue;
+        }
+        let root = find(&mut parent, indices[0]);
+        for &i in &indices[1..] {
+            let r = find(&mut parent, i);
+            parent[r] = root;
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..shows.len() {
+        groups.entry(find(&mut parent, i)).or_default().push(i);
+    }
+    let mut losers: Vec<Uuid> = Vec::new();
+    let mut kept: Vec<TvShow> = Vec::new();
+    let mut merged = 0usize;
+    for (_, idxs) in groups {
+        if idxs.len() < 2 {
+            continue;
+        }
+        let score = |i: usize| {
+            let s = &shows[i];
+            (s.ids.tmdb_id.is_some() as u32, s.episodes.len() as u32, s.genres.len() as u32 + s.actors.len() as u32)
+        };
+        let mut best = idxs[0];
+        for &i in &idxs[1..] {
+            if score(i) > score(best) {
+                best = i;
+            }
+        }
+        let mut winner = shows[best].clone();
+        for &i in &idxs {
+            if i == best {
+                continue;
+            }
+            let loser = &shows[i];
+            winner.merge_from(loser);
+            losers.push(loser.id);
+        }
+        kept.push(winner);
+        merged += 1;
+    }
+    (merged, losers, kept)
+}
+
 /// Toolbar action: Rename / Cleanup / Merge operations, including "Selected" variants.
 ///
 /// Real implementation (per the Java reference):
@@ -3151,13 +3324,113 @@ pub fn rename_cleanup(app: &mut crate::app::App, what: &str) {
         other => (other.to_string(), false),
     };
     if action == "Merge duplicates" || action == "Merge dups" {
-        app.status = format!(
-            "Merge duplicates for {} — queued (offline)",
-            if scoped {
-                format!("{} selected item(s)", app.multi.len())
-            } else {
-                "all library".to_string()
+        // Job 17: merge duplicate movies / TV shows (Java
+        // `MovieList.searchDuplicates` flags + `Movie.merge(Movie other)`).
+        // Movies and shows are matched separately by any shared provider id
+        // (TMDB / IMDb / TVDB / extra keys — never by name/year, which the
+        // original deliberately skips as too many false positives).
+        let (movies, shows, _sets, _files) = load_from_db(&app.storage_dir);
+        let scope_label = if scoped {
+            format!("{} selected item(s)", app.multi.len())
+        } else {
+            "all library".to_string()
+        };
+        if app.category == crate::model::Category::TvShows {
+            let (merged_groups, losers, kept) = merge_duplicates_shows(&shows);
+            if merged_groups == 0 {
+                app.status = format!("Merge duplicates: no duplicate TV shows found in {scope_label}.");
+                return;
             }
+            let mut errs = 0usize;
+            if let Ok(ts) = tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir) {
+                for w in &kept {
+                    if ts.save_tvshow(w).is_err() {
+                        errs += 1;
+                    }
+                }
+                for l in &losers {
+                    if ts.delete_tvshow(l).is_err() {
+                        errs += 1;
+                    }
+                }
+            } else {
+                errs = 1;
+            }
+            if let Ok(db) = open_database(&app.storage_dir) {
+                for w in &kept {
+                    let _ = db.upsert_tvshow(w);
+                }
+                for l in &losers {
+                    let _ = db.delete_tvshow(l);
+                }
+            }
+            let (nm, ns, nt) = rebuild_rows(app);
+            app.status = format!(
+                "Merge duplicates: merged {merged_groups} TV show group(s), removed {} duplicate(s), kept {} — {} error(s); library: {nm} movies, {ns} shows, {nt} sets",
+                losers.len(),
+                kept.len(),
+                errs
+            );
+            return;
+        }
+
+        let (merged_groups, losers, kept, reassign) = merge_duplicates_movies(&movies);
+        if merged_groups == 0 {
+            app.status = format!("Merge duplicates: no duplicate movies found in {scope_label}.");
+            return;
+        }
+        let mut errs = 0usize;
+        if let Ok(ms) = tmm_storage::movie_store::MovieStore::new(&app.storage_dir) {
+            for w in &kept {
+                if ms.save_movie(w).is_err() {
+                    errs += 1;
+                }
+            }
+            for l in &losers {
+                if ms.delete_movie(l).is_err() {
+                    errs += 1;
+                }
+            }
+        } else {
+            errs = 1;
+        }
+        // Point every set that referenced a loser at the winner instead.
+        if let Ok(ss) = tmm_storage::movie_set_store::MovieSetStore::new(&app.storage_dir) {
+            let all_sets = ss.list_movie_sets().unwrap_or_default();
+            for set in &all_sets {
+                let needs = set.movie_ids.iter().any(|id| losers.iter().any(|l| *l == *id));
+                if !needs {
+                    continue;
+                }
+                let mut upd = set.clone();
+                let to_remap: Vec<_> = upd
+                    .movie_ids
+                    .iter()
+                    .filter_map(|id| reassign.get(id).map(|n| (*id, *n)))
+                    .collect();
+                for (old_id, new_id) in to_remap {
+                    upd.movie_ids.remove(&old_id);
+                    upd.movie_ids.insert(new_id);
+                }
+                if upd.movie_ids != set.movie_ids && ss.save_movie_set(&upd).is_err() {
+                    errs += 1;
+                }
+            }
+        }
+        if let Ok(db) = open_database(&app.storage_dir) {
+            for w in &kept {
+                let _ = db.upsert_movie(w);
+            }
+            for l in &losers {
+                let _ = db.delete_movie(l);
+            }
+        }
+        let (nm, ns, nt) = rebuild_rows(app);
+        app.status = format!(
+            "Merge duplicates: merged {merged_groups} movie group(s), removed {} duplicate(s), kept {} — {} error(s); library: {nm} movies, {ns} shows, {nt} sets",
+            losers.len(),
+            kept.len(),
+            errs
         );
         return;
     }

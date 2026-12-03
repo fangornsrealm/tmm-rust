@@ -366,6 +366,130 @@ impl TvShow {
     pub fn to_nfo(&self) -> String {
         crate::nfo::tvshow::to_nfo(self)
     }
+
+    /// Merge the metadata of `other` into `self`, filling in every empty /
+    /// missing field and unioning the list fields (mirrors the Java
+    /// `TvShow` duplicate handling in `TvShowList.searchDuplicateEpisodes`).
+    /// Local identity (`id`, `file_path`, episode/file lists already on
+    /// `self`) is preserved.
+    pub fn merge_from(&mut self, other: &TvShow) {
+        if other.id == self.id {
+            return;
+        }
+        let fill = |s: &mut Option<String>, o: Option<&String>| {
+            if s.as_deref().map(str::is_empty).unwrap_or(true) {
+                *s = o.filter(|v| !v.is_empty()).cloned();
+            }
+        };
+        if self.title.is_empty() {
+            self.title = other.title.clone();
+        }
+        if self.sort_title.is_empty() {
+            self.sort_title = other.sort_title.clone();
+        }
+        fill(&mut self.original_title, other.original_title.as_ref());
+        if self.year.is_none() {
+            self.year = other.year;
+        }
+        if self.release_date.is_none() {
+            self.release_date = other.release_date;
+        }
+        if self.rating.is_none() {
+            self.rating = other.rating.clone();
+        }
+        fill(&mut self.studio, other.studio.as_ref());
+        fill(&mut self.plot, other.plot.as_ref());
+        fill(&mut self.tagline, other.tagline.as_ref());
+        fill(&mut self.english_title, other.english_title.as_ref());
+        fill(&mut self.show_title, other.show_title.as_ref());
+        if self.status.is_none() {
+            self.status = other.status.clone();
+        }
+        fill(&mut self.mpaa, other.mpaa.as_ref());
+        fill(&mut self.outline, other.outline.as_ref());
+        fill(&mut self.note, other.note.as_ref());
+        fill(&mut self.source, other.source.as_ref());
+        self.watched = self.watched || other.watched;
+        self.play_count = self.play_count.max(other.play_count);
+        if self.last_played.is_none() {
+            self.last_played = other.last_played;
+        }
+        if self.top250 == 0 {
+            self.top250 = other.top250;
+        }
+
+        if self.ids.imdb_id.is_none() {
+            self.ids.imdb_id = other.ids.imdb_id.clone();
+        }
+        if self.ids.tmdb_id.is_none() {
+            self.ids.tmdb_id = other.ids.tmdb_id;
+        }
+        if self.ids.tvdb_id.is_none() {
+            self.ids.tvdb_id = other.ids.tvdb_id;
+        }
+        for (k, v) in &other.ids.extra {
+            self.ids.extra.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+
+        for g in &other.genres {
+            if !self.genres.contains(g) {
+                self.genres.push(g.clone());
+            }
+        }
+        for p in &other.actors {
+            if !self.actors.iter().any(|a| a.name == p.name) {
+                self.actors.push(p.clone());
+            }
+        }
+        for p in &other.creators {
+            if !self.creators.iter().any(|a| a.name == p.name) {
+                self.creators.push(p.clone());
+            }
+        }
+        for p in &other.crew {
+            if !self.crew.iter().any(|a| a.name == p.name) {
+                self.crew.push(p.clone());
+            }
+        }
+        for c in &other.countries {
+            if !self.countries.contains(c) {
+                self.countries.push(c.clone());
+            }
+        }
+        for t in &other.tags {
+            if !self.tags.contains(t) {
+                self.tags.push(t.clone());
+            }
+        }
+        for r in &other.ratings {
+            if !self.ratings.iter().any(|x| x.source == r.source) {
+                self.ratings.push(r.clone());
+            }
+        }
+        for tr in &other.trailers {
+            if !tr.url.is_empty() && !self.trailers.iter().any(|t| t.url == tr.url) {
+                self.trailers.push(tr.clone());
+            }
+        }
+        for a in &other.artwork {
+            if !a.url.is_empty() && !self.artwork.iter().any(|x| x.url == a.url) {
+                self.artwork.push(a.clone());
+            }
+        }
+        for f in &other.media_files {
+            if !self.media_files.contains(f) {
+                self.media_files.push(*f);
+            }
+        }
+        // Union the seasons: keep self's (with its files), add any missing
+        // season numbers from `other` (empty season stubs).
+        for s in &other.seasons {
+            if !self.seasons.iter().any(|x| x.season_number == s.season_number) {
+                self.seasons.push(s.clone());
+            }
+        }
+        self.last_modified = Utc::now();
+    }
 }
 
 use crate::nfo::parse_nfo_date;
