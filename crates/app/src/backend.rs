@@ -2757,29 +2757,32 @@ pub fn scrape_search(app: &mut crate::app::App, what: &str) {
             app.status = crate::backend::download_selected_missing_artwork(app, &key);
         }
         _ => {
+            // Job 17: "New movies" / "New seasons" / "New episodes" were a
+            // canned-parser demo. They now do a *real* TMDB search (the
+            // Java "add new movie/show" → search flow) and report what came
+            // back, without changing the library (use Search & identify to
+            // actually attach a hit to an entry).
             let query = if app.search.trim().is_empty() {
                 "Revenge".to_string()
             } else {
                 app.search.trim().to_string()
             };
-            let result = match what {
-                "New movies" => run_tmdb_scraping(&query),
-                "New seasons" | "New episodes" => {
-                    let canned = format!(
-                        "{{\"page\":1,\"results\":[{{\"id\":5001,\"name\":\"{query}\",\"vote_average\":8.4,\"original_name\":\"{query}\"}}]}}"
-                    );
-                    match tmm_scraper::tmdb::parse_show_search(&canned) {
-                        Ok(rs) => format!(
-                            "TMDB show search parser: {} hit(s) for '{}'",
-                            rs.len(),
-                            query
-                        ),
-                        Err(e) => format!("TMDB show search parser error: {e}"),
-                    }
-                }
-                _ => format!("{what}?"),
+            let language = app.opt_language.trim();
+            let language = if language.is_empty() { None } else { Some(language) };
+            let outcome = match what {
+                "New movies" => tmdb_search(crate::model::Category::Movies, &query, language.as_deref(), &app.opt_tmdb_key),
+                "New seasons" | "New episodes" => tmdb_search(crate::model::Category::TvShows, &query, language.as_deref(), &app.opt_tmdb_key),
+                _ => SearchOutcome::error(format!("Unknown action: {what}")),
             };
-            app.status = result;
+            app.status = match &outcome.error {
+                Some(e) if outcome.hits.is_empty() => e.clone(),
+                _ => format!(
+                    "{}: {} hit(s) for '{}' (use Search & identify to attach one)",
+                    what,
+                    outcome.hits.len(),
+                    query
+                ),
+            };
         }
     }
 }
