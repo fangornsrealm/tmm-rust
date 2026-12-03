@@ -22,4 +22,4 @@ pub use rename::{MovieRenamer, MovieRenamerProfile, MovieRenameTask};
 pub use scrape::{MovieScrapeParams, MovieScrapeTask};
 pub use subtitle_download::{MovieSubtitleSearchAndDownloadTask, SubtitleResult};
 pub use trailer_download::MovieTrailerDownloadTask;
-pub use update_datasource::{MovieUpdateDatasourceTask, NfoData, UpdateMode};
+pub use update_datasource::{MovieUpdateDatasourceTask, UpdateMode};
