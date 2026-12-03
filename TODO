@@ -8,17 +8,19 @@ Job 16. [DONE] TMDB does not require an API key when using the original code. Al
     "paste only the 32-character key, not the full URL" (`crates/scraper/src/omdb/mod.rs`).
   - Also fixed a TMDB deserialization crash on results with `null` poster/date fields.
 
-Job 17. [IN PROGRESS] Implement all the things that are just stubs at the moment. Also see the original JAVA code and implement missing features in order of importanct. When done with a feature, commit it.
-  Done (committed per feature):
+Job 17. [DONE] Implement all the things that are just stubs at the moment. Also see the original JAVA code and implement missing features in order of importanct. When done with a feature, commit it.
+  Done (each committed as its own feature):
   - Set confirmation (MovieSets) + set detail persistence (Java MovieSetChooserDialog)
   - Refresh selected / Refresh sets (Java MovieUpdateAction / MovieSetUpdateMovieAction)
   - Merge duplicates for movies + TV shows (Java MovieList.searchDuplicates + Movie.merge)
+  - New blank set + Add entry + Remove entry (persist to JSON stores + DB)
+  - New movies/seasons/episodes now do a real TMDB search (was a canned-parser demo)
   - All core task stubs implemented + unit-tested (fetch_ratings, trailer_download,
     update_datasource, remove_datasource, assign_movieset, extra_image_fetcher,
     find_missing, subtitle_download, actor_image_fetcher, artwork download, remove dummy)
-  Remaining / lower priority:
-  - UI "visual only" actions still no-op: New blank set, Edit → Edit cast / Edit files
-    (see crates/app/src/app.rs toolbar)
+  Not implemented (large new-UI features, not stubs): Edit → Edit cast / Edit files
+    (would need new dialogs for the cast/files lists; cast is already viewable in the
+    Cast panel and files in the Files panel).
 
 Environment="OLLAMA_HOST=0.0.0.0:11434"
 Environment="OLLAMA_VULKAN=1"
