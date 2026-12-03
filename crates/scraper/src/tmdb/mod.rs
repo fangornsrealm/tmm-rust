@@ -64,9 +64,23 @@ pub struct TmdbScraper {
     image_base_url: String,
 }
 
+/// Built-in TMDB API key, used when the user has not configured one.
+///
+/// The original tinyMediaManager works the same way: `TmdbMetadataProvider`
+/// falls back to the provider's built-in key when no user key is set
+/// (`StringUtils.isNotBlank(userApiKey) ? userApiKey : getApiKey()`), so the
+/// TMDB scraper is usable out of the box.
+pub const DEFAULT_API_KEY: &str = "f090bb54758cabf231fb605d3e3e0468";
+
 impl TmdbScraper {
     /// Create a new TmdbScraper with the live TMDB endpoints.
+    ///
+    /// The key is normalised (a pasted full example URL is reduced to its
+    /// `api_key` parameter) and, if no usable key remains, the built-in
+    /// [`DEFAULT_API_KEY`] is used — like the original tinyMediaManager.
     pub fn new(api_key: String) -> Self {
+        let api_key = crate::shared::sanitize_api_key(&api_key);
+        let api_key = if api_key.is_empty() { DEFAULT_API_KEY.to_string() } else { api_key };
         Self {
             api_key,
             base_url: "https://api.themoviedb.org/3".to_string(),
@@ -848,6 +862,20 @@ mod tests {
         assert!(check_tmdb_success(good).is_ok());
         let non_json = "not json";
         assert!(check_tmdb_success(non_json).is_ok());
+    }
+
+    /// Job 16: an empty user key falls back to the built-in key (like the
+    /// original tinyMediaManager), and a pasted full URL is reduced to its
+    /// `api_key` parameter.
+    #[test]
+    fn api_key_defaults_and_sanitizes() {
+        assert_eq!(TmdbScraper::new(String::new()).api_key(), DEFAULT_API_KEY);
+        assert_eq!(TmdbScraper::new("   ".into()).api_key(), DEFAULT_API_KEY);
+        assert_eq!(TmdbScraper::new("user-key-123".into()).api_key(), "user-key-123");
+        assert_eq!(
+            TmdbScraper::new("https://api.themoviedb.org/3/search/movie?api_key=url-key-99&query=x".into()).api_key(),
+            "url-key-99"
+        );
     }
 
     #[test]

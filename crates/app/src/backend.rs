@@ -555,9 +555,6 @@ pub fn assign_movies_to_sets(
     api_key: &str,
     language: Option<String>,
 ) -> String {
-    if api_key.trim().is_empty() {
-        return "Assign movie sets: no TMDB API key configured (Options → TMDB key).".into();
-    }
     let (movies, _shows, _sets, _files) = load_from_db(&app.storage_dir);
     let candidates: Vec<&Movie> = movies
         .iter()
@@ -1975,14 +1972,7 @@ fn tmdb_search(
         }
     };
     let fail = |e: &str| -> SearchOutcome {
-        let msg = search_error(e, key);
-        if key.trim().is_empty() {
-            // No key → the API rejects us; that's a non-fatal note, not a
-            // blocker, so the dialog still shows "no results" + the note.
-            SearchOutcome::warning(msg)
-        } else {
-            SearchOutcome::error(msg)
-        }
+        SearchOutcome::error(search_error(e, key))
     };
     match category {
         crate::model::Category::Movies => match scraper.search_movies_with_adult_language(query, year, false, language) {
@@ -2055,7 +2045,11 @@ fn ofdb_search(query: &str) -> SearchOutcome {
 fn omdb_search(_category: crate::model::Category, query: &str, key: &str) -> SearchOutcome {
     use tmm_scraper::omdb::OmdbScraper;
     if key.trim().is_empty() {
-        return SearchOutcome::warning("OMDb was skipped — no API key (Options → API keys).".into());
+        return SearchOutcome::warning(
+            "OMDb was skipped — no API key set. Get one free at https://www.omdbapi.com/apikey.aspx \
+             and enter it under Options → OMDb key (only the key itself, not the full URL)."
+                .into(),
+        );
     }
     let scraper = OmdbScraper::new(key.to_string());
     match scraper.search_movies(query) {
@@ -2553,14 +2547,7 @@ fn apply_hit_ids(ids: &mut tmm_core::movie::MediaIds, hit: &crate::model::Search
 }
 
 /// Turn a TMDB scraper error into a friendly, actionable message.
-fn search_error(msg: &str, api_key: &str) -> String {
-    if api_key.trim().is_empty() {
-        // No hard block: TMDB can be searched with an empty key by some API
-        // deployments, and the reference simply surfaces whatever the API
-        // returns. We report the no-key state as a note, not an error, so a
-        // partially-failing search still shows what it did find.
-        return "TMDB was skipped — no API key configured (Options → API keys). Add one to search online.".to_string();
-    }
+fn search_error(msg: &str, _api_key: &str) -> String {
     if msg.contains("error sending request")
         || msg.contains("dns")
         || msg.contains("timed out")
@@ -2702,9 +2689,6 @@ pub fn scrape_search(app: &mut crate::app::App, what: &str) {
 /// "Selected: scrape details" toolbar action — the proper follow-up once the
 /// user has finished identifying entries and wants their metadata filled in.
 pub fn scrape_selected_details(app: &mut crate::app::App, tmdb_key: &str) -> String {
-    if tmdb_key.trim().is_empty() {
-        return "Scrape details: no TMDB API key configured (Options → TMDB key).".into();
-    }
     let cat = app.category;
     let ids: Vec<u64> = if app.multi.is_empty() {
         app.selected_row().map(|r| r.id).into_iter().collect()
@@ -2793,9 +2777,6 @@ pub fn download_selected_missing_artwork(
     app: &mut crate::app::App,
     tmdb_key: &str,
 ) -> String {
-    if tmdb_key.trim().is_empty() {
-        return "Download missing: no TMDB API key configured (Options → TMDB key).".into();
-    }
     let cat = app.category;
     let ids: Vec<u64> = if app.multi.is_empty() {
         app.selected_row().map(|r| r.id).into_iter().collect()

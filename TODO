@@ -1,6 +1,14 @@
 # Todo
 
-Job 16. TMDB does not require an API key when using the original code. Also I was granted an API key from omdb and entered the full URL as well as only the key and still get the message that it is an invalid API key.
+Job 16. [DONE] TMDB does not require an API key when using the original code. Also I was granted an API key from omdb and entered the full URL as well as only the key and still get the message that it is an invalid API key.
+  - Fix: TMDB now falls back to a built-in key when none is set (like the original
+    `TmdbMetadataProvider`), so no user key is needed (see `crates/scraper/src/tmdb/mod.rs`).
+  - Fix: pasted full example URLs are now reduced to their `apikey`/`api_key` parameter
+    (`crates/scraper/src/shared.rs::sanitize_api_key`), and invalid-key errors now say
+    "paste only the 32-character key, not the full URL" (`crates/scraper/src/omdb/mod.rs`).
+  - Also fixed a TMDB deserialization crash on results with `null` poster/date fields.
+
+Job 17. Implement all the things that are just stubs at the moment. Also see the original JAVA code and implement missing features in order of importanct. When done with a feature, commit it.
 
 Environment="OLLAMA_HOST=0.0.0.0:11434"
 Environment="OLLAMA_VULKAN=1"

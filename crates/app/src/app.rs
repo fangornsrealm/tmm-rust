@@ -1732,12 +1732,12 @@ fn dlg_options(ui: &mut egui::Ui, app: &mut App) {
             // ── TMDB API key (used by Search & Identify) ──
             ui.horizontal(|ui| {
                 ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("TMDB key:").color(TEXT_DIM)));
-                ui.add(egui::TextEdit::singleline(&mut app.opt_tmdb_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("TMDB API v3 key (optional, for online search)"));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_tmdb_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("TMDB API v3 key (optional — works without one; get yours free at themoviedb.org/settings/api)"));
             });
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("OMDb key:").color(TEXT_DIM)));
-                ui.add(egui::TextEdit::singleline(&mut app.opt_omdb_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("OMDb API key"));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_omdb_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("OMDb API key (only the 32-character key, not the full URL — free at omdbapi.com/apikey.aspx)"));
             });
             ui.add_space(2.0);
             ui.horizontal(|ui| {

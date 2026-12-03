@@ -112,8 +112,10 @@ pub(crate) struct SearchResult {
     pub(crate) title: String,
     #[serde(default)]
     pub(crate) original_title: String,
+    // TMDB returns `null` for `release_date`/`poster_path` when absent
+    // (e.g. titles without a US release date or artwork), so accept both.
     #[serde(default)]
-    pub(crate) release_date: String,
+    pub(crate) release_date: Option<String>,
     #[serde(default)]
     pub(crate) vote_average: f32,
     #[serde(default)]
@@ -121,7 +123,7 @@ pub(crate) struct SearchResult {
     #[serde(default)]
     pub(crate) overview: String,
     #[serde(default)]
-    pub(crate) poster_path: String,
+    pub(crate) poster_path: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -144,10 +146,11 @@ pub(crate) struct DetailsResponse {
     pub(crate) production_companies: Vec<Named>,
     #[serde(default)]
     pub(crate) spoken_languages: Vec<Lang>,
+    // TMDB returns `null` (not `"N/A"`) when no IMDB id / release date exists.
     #[serde(default)]
-    pub(crate) imdb_id: String,
+    pub(crate) imdb_id: Option<String>,
     #[serde(default)]
-    pub(crate) release_date: String,
+    pub(crate) release_date: Option<String>,
     #[serde(default)]
     pub(crate) vote_average: f32,
     #[serde(default)]
@@ -294,8 +297,8 @@ impl From<DetailsResponse> for TmdbMovieDetails {
                     }
                 })
                 .collect(),
-            imdb_id: v.imdb_id,
-            release_date: v.release_date,
+            imdb_id: v.imdb_id.unwrap_or_default(),
+            release_date: v.release_date.unwrap_or_default(),
             vote_average: v.vote_average,
             vote_count: v.vote_count,
             cast: Vec::new(),
@@ -395,8 +398,9 @@ pub(crate) struct ShowSearchResult {
     pub(crate) tmdb_id: i64,
     #[serde(default, rename = "name")]
     pub(crate) title: String,
+    // TMDB returns `null` for these when absent (no air date / no artwork).
     #[serde(default)]
-    pub(crate) first_air_date: String,
+    pub(crate) first_air_date: Option<String>,
     #[serde(default)]
     pub(crate) vote_average: f32,
     #[serde(default)]
@@ -404,7 +408,7 @@ pub(crate) struct ShowSearchResult {
     #[serde(default)]
     pub(crate) overview: String,
     #[serde(default)]
-    pub(crate) poster_path: String,
+    pub(crate) poster_path: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -483,11 +487,11 @@ impl From<ShowSearchResult> for TmdbShowSearchResult {
         Self {
             tmdb_id: v.tmdb_id,
             title: v.title,
-            first_air_date: v.first_air_date,
+            first_air_date: v.first_air_date.unwrap_or_default(),
             vote_average: v.vote_average,
             vote_count: v.vote_count,
             overview: v.overview,
-            poster_path: v.poster_path,
+            poster_path: v.poster_path.unwrap_or_default(),
         }
     }
 }
@@ -558,11 +562,11 @@ impl From<SearchResult> for TmdbMovieSearchResult {
             tmdb_id: v.tmdb_id,
             title: v.title,
             original_title: v.original_title,
-            release_date: v.release_date,
+            release_date: v.release_date.unwrap_or_default(),
             vote_average: v.vote_average,
             vote_count: v.vote_count,
             overview: v.overview,
-            poster_path: v.poster_path,
+            poster_path: v.poster_path.unwrap_or_default(),
         }
     }
 }

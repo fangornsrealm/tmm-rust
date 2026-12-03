@@ -67,3 +67,77 @@ pub struct SubtitleHit {
     /// Episode number (TV shows only, 0 if N/A).
     pub episode: i32,
 }
+
+/// Normalise user-entered API key input.
+///
+/// Users frequently paste the *full example URL* from the provider's website
+/// (e.g. `https://www.omdbapi.com/?apikey=abc123&s=Inception`) into the
+/// "API key" field, which then fails with "invalid API key". If the input
+/// looks like a URL, pull the key out of its `api_key` / `apikey` query
+/// parameter; otherwise just trim whitespace. Returns an empty string when
+/// no key can be recovered.
+/// Strip the host part (`scheme://host/path?...`) and trailing separators
+/// from a query parameter name, e.g. `https://x.com/?apikey` → `apikey`.
+fn query_param_name(name: &str) -> &str {
+    name.rsplit(['/', '?', '#'])
+        .next()
+        .unwrap_or(name)
+        .trim_start_matches(['?', '/'])
+}
+
+pub fn sanitize_api_key(input: &str) -> String {
+    let s = input.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let lower = s.to_lowercase();
+    let is_url = lower.starts_with("http://") || lower.starts_with("https://");
+    for pair in s.split('&') {
+        let (name, value) = match pair.split_once('=') {
+            Some((n, v)) => (n, v),
+            None => continue,
+        };
+        if query_param_name(name).eq_ignore_ascii_case("api_key")
+            || query_param_name(name).eq_ignore_ascii_case("apikey")
+        {
+            let decoded = match urlencoding::decode(value) {
+                Ok(d) => d,
+                Err(_) => std::borrow::Cow::Borrowed(value),
+            };
+            return decoded.trim().to_string();
+        }
+    }
+    if !is_url {
+        return s.to_string();
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    #[test]
+    fn plain_key_is_preserved() {
+        assert_eq!(sanitize_api_key("  abc123  "), "abc123");
+        assert_eq!(sanitize_api_key(""), "");
+        assert_eq!(sanitize_api_key("   "), "");
+    }
+
+    #[test]
+    fn key_is_extracted_from_full_url() {
+        assert_eq!(
+            sanitize_api_key("https://www.omdbapi.com/?apikey=abc123&s=Inception&type=movie"),
+            "abc123"
+        );
+        assert_eq!(
+            sanitize_api_key("https://api.themoviedb.org/3/search/movie?api_key=xyz789&query=Inception"),
+            "xyz789"
+        );
+    }
+
+    #[test]
+    fn url_without_key_param_yields_empty() {
+        assert_eq!(sanitize_api_key("https://www.omdbapi.com/"), "");
+    }
+}

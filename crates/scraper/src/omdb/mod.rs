@@ -44,9 +44,13 @@ pub struct OmdbScraper {
 
 impl OmdbScraper {
     /// Create a new OmdbScraper with the live OMDb endpoints.
+    ///
+    /// The key is normalised: if the user pasted a full example URL (e.g.
+    /// `https://www.omdbapi.com/?apikey=...&s=...` from the OMDb website),
+    /// only the `apikey` parameter is kept.
     pub fn new(api_key: String) -> Self {
         Self {
-            api_key,
+            api_key: crate::shared::sanitize_api_key(&api_key),
             base_url: "https://www.omdbapi.com".to_string(),
         }
     }
@@ -67,7 +71,23 @@ impl OmdbScraper {
         // OMDb reports a textual failure (bad key, no result) as
         // `{"Response": "False", ...}`.
         if body.contains("\"Response\": \"False\"") || body.contains("\"Response\":\"False\"") {
-            return Err(OmdbError::Api(body.clone()));
+            let msg = if body.contains("Invalid API key") {
+                if self.api_key.trim().is_empty()
+                    || self.api_key.contains("://")
+                    || self.api_key.len() > 64
+                {
+                    "invalid OMDb API key — please paste only the 32-character key \
+                     (Options → OMDb key), not the full example URL from omdbapi.com"
+                        .to_string()
+                } else {
+                    "invalid OMDb API key — check Options → OMDb key (only the 32-character key, no URL)".to_string()
+                }
+            } else if body.contains("No API key") {
+                "no OMDb API key set — get one free at https://www.omdbapi.com/apikey.aspx and enter it under Options → OMDb key".to_string()
+            } else {
+                body.clone()
+            };
+            return Err(OmdbError::Api(msg));
         }
         Ok(body)
     }
@@ -516,6 +536,17 @@ mod tests {
         assert!(eps[0].release_date.is_some());
         assert!(eps[0].rating.as_ref().map(|r| r.source == "imdb").unwrap());
         assert_eq!(eps[1].episode_number, 2);
+    }
+
+    /// Job 16: a pasted full example URL is reduced to its `apikey` parameter.
+    #[test]
+    fn api_key_sanitized_from_url() {
+        let s = OmdbScraper::new("https://www.omdbapi.com/?apikey=abc123&s=Inception&type=movie".into());
+        assert_eq!(s.api_key(), "abc123");
+        let s = OmdbScraper::new(" plain-key ".into());
+        assert_eq!(s.api_key(), "plain-key");
+        let s = OmdbScraper::new(String::new());
+        assert_eq!(s.api_key(), "");
     }
 
     /// Live smoke test against omdbapi.com (needs network + a real API key).

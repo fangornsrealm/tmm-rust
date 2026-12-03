@@ -18,6 +18,7 @@ use serde::Deserialize;
 
 /// A TheSportsDB league (a "show").
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct TsdLeague {
     #[serde(default)]
     pub id_league: String,
@@ -27,14 +28,14 @@ pub struct TsdLeague {
     pub str_sport: String,
     #[serde(default)]
     pub str_league_alternate: Option<String>,
-    #[serde(default, rename = "strLogo")]
-    pub str_logo: Option<String>,
+        pub str_logo: Option<String>,
     #[serde(default)]
     pub str_badge: Option<String>,
 }
 
 /// A fully-detailed league (from `lookupleague.php`).
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct TsdLeagueDetail {
     #[serde(default)]
     pub id_league: String,
@@ -52,16 +53,15 @@ pub struct TsdLeagueDetail {
     pub str_description_en: Option<String>,
     #[serde(default)]
     pub str_poster: Option<String>,
-    #[serde(default, rename = "strBanner")]
-    pub str_banner: Option<String>,
+        pub str_banner: Option<String>,
     #[serde(default)]
     pub str_badge: Option<String>,
-    #[serde(default, rename = "strLogo")]
-    pub str_logo: Option<String>,
+        pub str_logo: Option<String>,
 }
 
 /// A TheSportsDB season.
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct TsdSeason {
     #[serde(default)]
     pub str_season: String,
@@ -73,13 +73,13 @@ pub struct TsdSeason {
 
 /// A TheSportsDB event (a match; an "episode").
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct TsdEvent {
     #[serde(default)]
     pub id_event: String,
     #[serde(default)]
     pub str_event: String,
-    #[serde(default, rename = "strEventAlternate")]
-    pub str_event_alternate: Option<String>,
+        pub str_event_alternate: Option<String>,
     #[serde(default)]
     pub str_league: Option<String>,
     #[serde(default)]
