@@ -11,7 +11,6 @@ use anyhow::Result;
 /// count, a browser-ish user agent, and the bytes written only after a full,
 /// successful fetch (no half-written files on a mid-stream failure).
 pub fn download_to(url: &str, dest: &std::path::Path) -> Result<()> {
-    use std::io::Write;
     if url.is_empty() || !url.starts_with("http") {
         return Err(anyhow::anyhow!("not a download URL: {url:?}"));
     }

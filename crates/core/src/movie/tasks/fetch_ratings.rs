@@ -89,7 +89,7 @@ mod tests {
     fn folds_resolved_ratings_onto_movies() {
         let mut movie = Movie::new();
         movie.ratings.push(rating("imdb", 8.0, Some(100), false));
-        let mut other = Movie::new();
+        let other = Movie::new();
 
         let task = MovieFetchRatingsTask::new(
             vec![movie.clone(), other],

@@ -33,6 +33,7 @@ pub struct MovieUpdateDatasourceTask {
     data_sources: Vec<PathBuf>,
     folders: Vec<PathBuf>,
     paths: Vec<PathBuf>,
+    #[allow(dead_code)] // reported back to the caller for its own UX
     update_mode: UpdateMode,
 }
 
