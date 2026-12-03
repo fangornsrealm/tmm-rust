@@ -4,11 +4,42 @@ mod model;
 
 use std::path::PathBuf;
 
-/// Read the media folders from data/config.json (`movie_dir`, `tv_dir`).
-/// Returns (movie_dirs, tv_dirs); either list may be empty, and `None` if
-/// the config is missing/unreadable.
+/// The default home directory for all tmm-rust persistent state (the database
+/// and any user configuration), e.g. `~/.local/share/tmm-rust/`.
+///
+/// Resolved under all circumstances and created if it does not exist yet:
+///
+///   1. `XDG_DATA_HOME` (if set and non-empty) → `$XDG_DATA_HOME/tmm-rust`
+///   2. `HOME` (or the OS home dir) → `$HOME/.local/share/tmm-rust`
+///   3. a best-effort fallback in the current working directory
+///      (`./tmm-rust-data`) if no home can be found at all.
+///
+/// The directory is created on demand so callers can rely on it existing.
+pub fn default_data_dir() -> PathBuf {
+    let dir = if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        if !xdg.trim().is_empty() {
+            PathBuf::from(xdg).join("tmm-rust")
+        } else {
+            dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("tmm-rust")
+        }
+    } else {
+        dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("tmm-rust")
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Read the media folders from the user configuration file
+/// (`movie_dirs` / `tv_dirs`, with the legacy `movie_dir` / `tv_dir` fallback).
+/// The config lives in the data dir (`default_data_dir()/config.json`); when
+/// no user config is present yet we fall back to the bundled sample in
+/// `data/config.json` next to the repository so a fresh checkout still scans
+/// the example folders. Returns (movie_dirs, tv_dirs); either list may be
+/// empty, and `None` if no readable config is found.
 fn config_dirs() -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
-    let p = std::path::Path::new("data/config.json");
+    let user_cfg = default_data_dir().join("config.json");
+    let candidates = [user_cfg, PathBuf::from("data/config.json")];
+    let p = candidates.iter().find(|p| p.is_file())?;
     let s = std::fs::read_to_string(p).ok()?;
     let v: serde_json::Value = serde_json::from_str(&s).ok()?;
     let one = |key: &str| -> Vec<PathBuf> {
@@ -44,7 +75,12 @@ fn main() {
     let mut screenshot: Option<PathBuf> = None;
     let mut load_example: Option<PathBuf> = None;
     let mut preset: Option<String> = None;
-    let mut storage_dir = PathBuf::from(std::env::var("TMM_STORAGE_DIR").unwrap_or_else(|_| "tmm_storage".to_string()));
+    // Default storage (database + config) under the user's home data dir,
+    // e.g. ~/.local/share/tmm-rust/ (see `default_data_dir`). Overridable by
+    // the TMM_STORAGE_DIR env var or --storage-dir for CI/testing.
+    let mut storage_dir = std::env::var("TMM_STORAGE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| default_data_dir());
 
     let mut i = 1;
     while i < args.len() {

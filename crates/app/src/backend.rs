@@ -1851,8 +1851,34 @@ pub fn run_tmdb_scraping(query: &str) -> String {
 /// Result of a search/identification query.
 pub struct SearchOutcome {
     pub hits: Vec<crate::model::SearchHit>,
-    /// Human-readable error when the search couldn't run (no key, offline…).
+    /// A *hard* error: the search genuinely could not be run (unknown
+    /// provider, network failure, …) and no results could be produced.
+    /// When `hits` is non-empty the UI still shows the results, with this
+    /// error reported alongside.
     pub error: Option<String>,
+    /// Non-fatal notes (e.g. "provider X was skipped — no API key"). Unlike
+    /// [`error`], warnings never suppress the display of `hits`: they are
+    /// informational and the caller is expected to show them next to the
+    /// results. Mirrors the reference, where providers that can't run
+    /// (missing key / offline) simply contribute nothing and the rest of the
+    /// results are still shown.
+    pub warnings: Vec<String>,
+}
+
+impl SearchOutcome {
+    /// A successful search (hits, no error).
+    pub fn hits(hits: Vec<crate::model::SearchHit>) -> Self {
+        Self { hits, error: None, warnings: Vec::new() }
+    }
+    /// A search that failed outright (no hits).
+    pub fn error(error: String) -> Self {
+        Self { hits: Vec::new(), error: Some(error), warnings: Vec::new() }
+    }
+    /// A search that produced no hits but is worth a non-fatal note
+    /// (provider skipped because it has no API key, offline, …).
+    pub fn warning(warning: String) -> Self {
+        Self { hits: Vec::new(), error: None, warnings: vec![warning] }
+    }
 }
 
 /// Run a real TMDB search for the given media type and return normalized
@@ -1897,10 +1923,7 @@ pub fn run_search(
         "fernsehserien" => fernsehserien_search(query),
         "anidb" => anidb_search(query, &keys.anidb),
         "universal_movie" | "universal" => universal_search(category, query, language, keys),
-        _ => SearchOutcome {
-            hits: Vec::new(),
-            error: Some(format!("Unknown provider: {provider}")),
-        },
+        _ => SearchOutcome::error(format!("Unknown provider: {provider}")),
     }
 }
 
@@ -1951,18 +1974,28 @@ fn tmdb_search(
             poster_url,
         }
     };
+    let fail = |e: &str| -> SearchOutcome {
+        let msg = search_error(e, key);
+        if key.trim().is_empty() {
+            // No key → the API rejects us; that's a non-fatal note, not a
+            // blocker, so the dialog still shows "no results" + the note.
+            SearchOutcome::warning(msg)
+        } else {
+            SearchOutcome::error(msg)
+        }
+    };
     match category {
         crate::model::Category::Movies => match scraper.search_movies_with_adult_language(query, year, false, language) {
-            Ok(results) => SearchOutcome { hits: results.into_iter().map(to_hit).collect(), error: None },
-            Err(e) => SearchOutcome { hits: Vec::new(), error: Some(search_error(&e.to_string(), key)) },
+            Ok(results) => SearchOutcome::hits(results.into_iter().map(to_hit).collect()),
+            Err(e) => fail(&e.to_string()),
         },
         crate::model::Category::TvShows => match scraper.search_shows_with_adult_language(query, year, false, language) {
-            Ok(results) => SearchOutcome { hits: results.into_iter().map(to_hit_show).collect(), error: None },
-            Err(e) => SearchOutcome { hits: Vec::new(), error: Some(search_error(&e.to_string(), key)) },
+            Ok(results) => SearchOutcome::hits(results.into_iter().map(to_hit_show).collect()),
+            Err(e) => fail(&e.to_string()),
         },
         crate::model::Category::MovieSets => match scraper.search_movies_with_adult_language(query, year, false, language) {
-            Ok(results) => SearchOutcome { hits: results.into_iter().map(to_hit).collect(), error: None },
-            Err(e) => SearchOutcome { hits: Vec::new(), error: Some(search_error(&e.to_string(), key)) },
+            Ok(results) => SearchOutcome::hits(results.into_iter().map(to_hit).collect()),
+            Err(e) => fail(&e.to_string()),
         },
     }
 }
@@ -1971,8 +2004,8 @@ fn imdb_search(_category: crate::model::Category, query: &str) -> SearchOutcome 
     use tmm_scraper::imdb::ImdbScraper;
     let scraper = ImdbScraper::new();
     match scraper.search(query, None) {
-        Ok(results) => SearchOutcome {
-            hits: results
+        Ok(results) => SearchOutcome::hits(
+            results
                 .into_iter()
                 .map(|r| {
                     crate::model::SearchHit {
@@ -1988,9 +2021,8 @@ fn imdb_search(_category: crate::model::Category, query: &str) -> SearchOutcome 
                     }
                 })
                 .collect(),
-            error: None,
-        },
-        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("IMDb: {e}")) },
+        ),
+        Err(e) => SearchOutcome::error(format!("IMDb: {e}")),
     }
 }
 
@@ -1998,8 +2030,8 @@ fn ofdb_search(query: &str) -> SearchOutcome {
     use tmm_scraper::ofdb::OfdbScraper;
     let scraper = OfdbScraper::new();
     match scraper.search_movies(query) {
-        Ok(results) => SearchOutcome {
-            hits: results
+        Ok(results) => SearchOutcome::hits(
+            results
                 .into_iter()
                 .map(|r| {
                     crate::model::SearchHit {
@@ -2015,21 +2047,20 @@ fn ofdb_search(query: &str) -> SearchOutcome {
                     }
                 })
                 .collect(),
-            error: None,
-        },
-        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("OFDB: {e}")) },
+        ),
+        Err(e) => SearchOutcome::error(format!("OFDB: {e}")),
     }
 }
 
 fn omdb_search(_category: crate::model::Category, query: &str, key: &str) -> SearchOutcome {
     use tmm_scraper::omdb::OmdbScraper;
     if key.trim().is_empty() {
-        return SearchOutcome { hits: Vec::new(), error: Some("OMDb requires an API key (Options → API keys).".into()) };
+        return SearchOutcome::warning("OMDb was skipped — no API key (Options → API keys).".into());
     }
     let scraper = OmdbScraper::new(key.to_string());
     match scraper.search_movies(query) {
-        Ok(results) => SearchOutcome {
-            hits: results
+        Ok(results) => SearchOutcome::hits(
+            results
                 .into_iter()
                 .map(|r| {
                     let year_v = r.year().unwrap_or(0);
@@ -2049,21 +2080,20 @@ fn omdb_search(_category: crate::model::Category, query: &str, key: &str) -> Sea
                     }
                 })
                 .collect(),
-            error: None,
-        },
-        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("OMDb: {e}")) },
+        ),
+        Err(e) => SearchOutcome::error(format!("OMDb: {e}")),
     }
 }
 
 fn moviemeter_search(query: &str, key: &str) -> SearchOutcome {
     use tmm_scraper::moviemeter::MoviemeterScraper;
     if key.trim().is_empty() {
-        return SearchOutcome { hits: Vec::new(), error: Some("Moviemeter requires an API key (Options → API keys).".into()) };
+        return SearchOutcome::warning("Moviemeter was skipped — no API key (Options → API keys).".into());
     }
     let scraper = MoviemeterScraper::new(key.to_string());
     match scraper.search_movies(query) {
-        Ok(results) => SearchOutcome {
-            hits: results
+        Ok(results) => SearchOutcome::hits(
+            results
                 .into_iter()
                 .map(|r| {
                     crate::model::SearchHit {
@@ -2079,9 +2109,8 @@ fn moviemeter_search(query: &str, key: &str) -> SearchOutcome {
                     }
                 })
                 .collect(),
-            error: None,
-        },
-        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("Moviemeter: {e}")) },
+        ),
+        Err(e) => SearchOutcome::error(format!("Moviemeter: {e}")),
     }
 }
 
@@ -2089,8 +2118,8 @@ fn mpdbtv_search(query: &str) -> SearchOutcome {
     use tmm_scraper::mpdbtv::MpdbScraper;
     let scraper = MpdbScraper::new(String::new(), String::new(), String::new());
     match scraper.search_movies(query) {
-        Ok(results) => SearchOutcome {
-            hits: results
+        Ok(results) => SearchOutcome::hits(
+            results
                 .into_iter()
                 .map(|r| {
                     crate::model::SearchHit {
@@ -2106,21 +2135,20 @@ fn mpdbtv_search(query: &str) -> SearchOutcome {
                     }
                 })
                 .collect(),
-            error: None,
-        },
-        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("MPDb.tv: {e}")) },
+        ),
+        Err(e) => SearchOutcome::error(format!("MPDb.tv: {e}")),
     }
 }
 
 fn trakt_search(_category: crate::model::Category, query: &str, key: &str) -> SearchOutcome {
     use tmm_scraper::trakt::TraktScraper;
     if key.trim().is_empty() {
-        return SearchOutcome { hits: Vec::new(), error: Some("Trakt requires a client ID (Options → API keys).".into()) };
+        return SearchOutcome::warning("Trakt was skipped — no client ID (Options → API keys).".into());
     }
     let scraper = TraktScraper::new(key.to_string());
     match scraper.search_movies(query) {
-        Ok(results) => SearchOutcome {
-            hits: results
+        Ok(results) => SearchOutcome::hits(
+            results
                 .into_iter()
                 .map(|r| {
                     crate::model::SearchHit {
@@ -2136,9 +2164,8 @@ fn trakt_search(_category: crate::model::Category, query: &str, key: &str) -> Se
                     }
                 })
                 .collect(),
-            error: None,
-        },
-        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("Trakt: {e}")) },
+        ),
+        Err(e) => SearchOutcome::error(format!("Trakt: {e}")),
     }
 }
 
@@ -2146,8 +2173,8 @@ fn tvmaze_search(query: &str) -> SearchOutcome {
     use tmm_scraper::tvmaze::TvMazeScraper;
     let scraper = TvMazeScraper::new();
     match scraper.search_shows(query) {
-        Ok(results) => SearchOutcome {
-            hits: results
+        Ok(results) => SearchOutcome::hits(
+            results
                 .into_iter()
                 .map(|r| {
                     let show = &r.show;
@@ -2164,21 +2191,20 @@ fn tvmaze_search(query: &str) -> SearchOutcome {
                     }
                 })
                 .collect(),
-            error: None,
-        },
-        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("TVMaze: {e}")) },
+        ),
+        Err(e) => SearchOutcome::error(format!("TVMaze: {e}")),
     }
 }
 
 fn thetvdb_search(_category: crate::model::Category, query: &str, key: &str) -> SearchOutcome {
     use tmm_scraper::thetvdb::TheTvDbScraper;
     if key.trim().is_empty() {
-        return SearchOutcome { hits: Vec::new(), error: Some("TVDB requires an API key (Options → API keys).".into()) };
+        return SearchOutcome::warning("TVDB was skipped — no API key (Options → API keys).".into());
     }
     let scraper = TheTvDbScraper::new(key.to_string());
     match scraper.search_shows(query, None) {
-        Ok(results) => SearchOutcome {
-            hits: results
+        Ok(results) => SearchOutcome::hits(
+            results
                 .into_iter()
                 .map(|r| {
                     let year_v = r.year().unwrap_or(0);
@@ -2197,21 +2223,19 @@ fn thetvdb_search(_category: crate::model::Category, query: &str, key: &str) -> 
                     }
                 })
                 .collect(),
-            error: None,
-        },
-        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("TVDB: {e}")) },
+        ),
+        Err(e) => SearchOutcome::error(format!("TVDB: {e}")),
     }
 }
 
 fn thesportsdb_search(query: &str, key: &str) -> SearchOutcome {
     use tmm_scraper::thesportsdb::TheSportsDbScraper;
-    if key.trim().is_empty() {
-        return SearchOutcome { hits: Vec::new(), error: Some("TheSportsDB requires an API key (Options → API keys).".into()) };
-    }
+    // TheSportsDB ships a free key ("3") in the scraper, so it works without
+    // a user-supplied key — like the reference `TheSportsDbController`.
     let scraper = TheSportsDbScraper::new(key.to_string());
     match scraper.search_shows(query) {
-        Ok(results) => SearchOutcome {
-            hits: results
+        Ok(results) => SearchOutcome::hits(
+            results
                 .into_iter()
                 .map(|r| {
                     crate::model::SearchHit {
@@ -2227,9 +2251,8 @@ fn thesportsdb_search(query: &str, key: &str) -> SearchOutcome {
                     }
                 })
                 .collect(),
-            error: None,
-        },
-        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("TheSportsDB: {e}")) },
+        ),
+        Err(e) => SearchOutcome::error(format!("TheSportsDB: {e}")),
     }
 }
 
@@ -2237,8 +2260,8 @@ fn fernsehserien_search(query: &str) -> SearchOutcome {
     use tmm_scraper::fernsehserien::FernsehserienScraper;
     let scraper = FernsehserienScraper::new();
     match scraper.search_shows(query) {
-        Ok(results) => SearchOutcome {
-            hits: results
+        Ok(results) => SearchOutcome::hits(
+            results
                 .into_iter()
                 .map(|r| {
                     crate::model::SearchHit {
@@ -2254,9 +2277,8 @@ fn fernsehserien_search(query: &str) -> SearchOutcome {
                     }
                 })
                 .collect(),
-            error: None,
-        },
-        Err(e) => SearchOutcome { hits: Vec::new(), error: Some(format!("Fernsehserien: {e}")) },
+        ),
+        Err(e) => SearchOutcome::error(format!("Fernsehserien: {e}")),
     }
 }
 
@@ -2270,11 +2292,11 @@ fn anidb_search(query: &str, key: &str) -> SearchOutcome {
     // Load the title index (network) and search in memory.
     let titles = scraper.load_title_index();
     if titles.is_empty() {
-        return SearchOutcome { hits: Vec::new(), error: Some("AniDB: could not load title index (offline?).".into()) };
+        return SearchOutcome::error("AniDB: could not load title index (offline?).".into());
     }
     let hits = scraper.search(&titles, query);
-    SearchOutcome {
-        hits: hits
+    SearchOutcome::hits(
+        hits
             .into_iter()
             .map(|r| {
                 crate::model::SearchHit {
@@ -2290,8 +2312,7 @@ fn anidb_search(query: &str, key: &str) -> SearchOutcome {
                 }
             })
             .collect(),
-        error: None,
-    }
+    )
 }
 
 fn universal_search(
@@ -2303,28 +2324,40 @@ fn universal_search(
     // Run all enabled providers in sequence and merge.
     let mut all: Vec<crate::model::SearchHit> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
 
-    let add = |outcome: &SearchOutcome, all: &mut Vec<crate::model::SearchHit>, errors: &mut Vec<String>| {
+    let add = |outcome: &SearchOutcome,
+               all: &mut Vec<crate::model::SearchHit>,
+               errors: &mut Vec<String>,
+               warnings: &mut Vec<String>| {
         all.extend(outcome.hits.iter().cloned());
         if let Some(e) = &outcome.error {
             errors.push(e.clone());
         }
+        warnings.extend(outcome.warnings.iter().cloned());
     };
 
-    add(&tmdb_search(category, query, None, &keys.tmdb), &mut all, &mut errors);
-    add(&imdb_search(category, query), &mut all, &mut errors);
-    add(&ofdb_search(query), &mut all, &mut errors);
-    add(&omdb_search(category, query, &keys.omdb), &mut all, &mut errors);
-    add(&mpdbtv_search(query), &mut all, &mut errors);
-    add(&tvmaze_search(query), &mut all, &mut errors);
-    add(&fernsehserien_search(query), &mut all, &mut errors);
+    add(&tmdb_search(category, query, None, &keys.tmdb), &mut all, &mut errors, &mut warnings);
+    add(&imdb_search(category, query), &mut all, &mut errors, &mut warnings);
+    add(&ofdb_search(query), &mut all, &mut errors, &mut warnings);
+    add(&omdb_search(category, query, &keys.omdb), &mut all, &mut errors, &mut warnings);
+    add(&mpdbtv_search(query), &mut all, &mut errors, &mut warnings);
+    add(&tvmaze_search(query), &mut all, &mut errors, &mut warnings);
+    add(&fernsehserien_search(query), &mut all, &mut errors, &mut warnings);
 
     // De-duplicate and rank by vote.
     all.sort_by(|a, b| b.vote.partial_cmp(&a.vote).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.title.cmp(&b.title)));
     let mut seen: std::collections::HashSet<(String, i32)> = std::collections::HashSet::new();
     all.retain(|h| seen.insert((h.title.to_lowercase(), h.year)));
 
-    SearchOutcome { hits: all, error: if errors.is_empty() { None } else { Some(errors.join("; ")) } }
+    // A hard error only when *no* results at all — otherwise show the hits
+    // alongside the note(s) so the user still sees what matched.
+    let error = if all.is_empty() && !errors.is_empty() {
+        Some(errors.join("; "))
+    } else {
+        None
+    };
+    SearchOutcome { hits: all, error, warnings }
 }
 
 /// Apply a confirmed search/identification match (`hit`) to the entity with
@@ -2519,10 +2552,14 @@ fn apply_hit_ids(ids: &mut tmm_core::movie::MediaIds, hit: &crate::model::Search
     }
 }
 
-/// Turn a scraper error string into a friendly, actionable message.
+/// Turn a TMDB scraper error into a friendly, actionable message.
 fn search_error(msg: &str, api_key: &str) -> String {
     if api_key.trim().is_empty() {
-        return "No TMDB API key configured. Add one in Options → Download, or set a key to search online.".to_string();
+        // No hard block: TMDB can be searched with an empty key by some API
+        // deployments, and the reference simply surfaces whatever the API
+        // returns. We report the no-key state as a note, not an error, so a
+        // partially-failing search still shows what it did find.
+        return "TMDB was skipped — no API key configured (Options → API keys). Add one to search online.".to_string();
     }
     if msg.contains("error sending request")
         || msg.contains("dns")

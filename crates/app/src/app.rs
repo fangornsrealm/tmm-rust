@@ -311,6 +311,9 @@ pub struct App {
     pub search_selected: Option<usize>,
     /// Error text from the last search (no key / offline / …).
     pub search_error: Option<String>,
+    /// Non-fatal notes from the last search (e.g. "provider X skipped — no
+    /// API key"). Shown next to the results without suppressing them.
+    pub search_warnings: Vec<String>,
     /// Which queue entries have a confirmed match, keyed by the queue
     /// entry's Row id. Used by the Back button to restore the previously
     /// confirmed hit, and by the footer to render the "confirmed" state.
@@ -395,6 +398,7 @@ impl App {
             search_hits: Vec::new(),
             search_selected: None,
             search_error: None,
+            search_warnings: Vec::new(),
             search_confirmed: std::collections::HashMap::new(),
         }
     }
@@ -463,6 +467,7 @@ impl App {
         self.search_index = 0;
         self.search_selected = None;
         self.search_error = None;
+        self.search_warnings.clear();
         self.search_confirmed.clear();
         self.load_search_item();
         self.search_open = true;
@@ -488,6 +493,7 @@ impl App {
         self.search_hits.clear();
         self.search_selected = None;
         self.search_error = None;
+        self.search_warnings.clear();
         self.run_search_now();
         // If this entry was already confirmed (Back navigation), re-select
         // the confirmed hit so the preview shows the stored match.
@@ -508,6 +514,7 @@ impl App {
         if q.is_empty() {
             self.search_hits.clear();
             self.search_error = Some("Enter a title to search for.".into());
+            self.search_warnings.clear();
             return;
         }
         let provider = self.search_scraper.trim().to_string();
@@ -525,6 +532,7 @@ impl App {
         let outcome = crate::backend::run_search(category, &provider, q, lang, &keys);
         self.search_hits = outcome.hits;
         self.search_error = outcome.error;
+        self.search_warnings = outcome.warnings;
         self.search_selected = if self.search_hits.is_empty() {
             None
         } else {
@@ -532,6 +540,12 @@ impl App {
         };
         self.status = match self.search_error.as_deref() {
             Some(e) => format!("Search & Identify: {e}"),
+            None if !self.search_warnings.is_empty() => format!(
+                "Search & Identify: {} match(es) for '{}' — {}",
+                self.search_hits.len(),
+                q,
+                self.search_warnings.join("; ")
+            ),
             None => format!("Search & Identify: {} match(es) for '{}'", self.search_hits.len(), q),
         };
     }
@@ -2064,8 +2078,20 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
                         if let Some(err) = app.search_error.as_deref() {
                             ui.add(egui::Label::new(egui::RichText::new(err).color(FLAG_ERROR).size(11.0)).wrap_mode(egui::TextWrapMode::Extend));
                         }
+                        for w in app.search_warnings.iter() {
+                            ui.add(egui::Label::new(egui::RichText::new(w.clone()).color(TEXT_DIM).italics().size(11.0)).wrap_mode(egui::TextWrapMode::Extend));
+                        }
+                        // A hard error means the search genuinely couldn't run
+                        // (e.g. offline). Warnings alone mean a provider was
+                        // skipped (no key) but the search did complete — show
+                        // the real "no results" message instead.
                         if app.search_hits.is_empty() && app.search_error.is_none() {
-                            ui.add(egui::Label::new(egui::RichText::new("No results — run a search.").color(TEXT_DIM)));
+                            let note = if app.search_warnings.is_empty() {
+                                "No results — run a search."
+                            } else {
+                                "No results for this query."
+                            };
+                            ui.add(egui::Label::new(egui::RichText::new(note).color(TEXT_DIM).size(11.0)).wrap_mode(egui::TextWrapMode::Extend));
                         }
                         egui::ScrollArea::vertical().id_source("search_results").auto_shrink([false, false]).show(ui, |ui| {
                             for (i, h) in app.search_hits.iter().enumerate() {

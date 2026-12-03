@@ -1,7 +1,8 @@
 # Todo
 
-Job 6. Compare with the original JAVA code in reference_src/tinyMediaManager how to link the available movies and scrape for MovieSets containing them and implement them.
+Job 15. The Search does not display results. If it finds some or not. It only displays an error if the scraper requires an API key and has none congifured.
 
-Job 7. The Search Window is editable, but neither pressing enter in the text box nor clicking the search button triggers a Search with the selected scraper and language. Also it does not search an unassigned movie with missing Artwork, NFO, release date, director, actors, ... All it was is the mediainfo data. Implement that that is not sufficient not to start a search. And implement the proper actions when the user is done editing and wants to search.
+Job 16. TMDB does not require an API key for the original code. Check with the JAVA code which of the scrapers actually cannot work without an API key and only enforce it for them.
 
-Job 10. Make the list of movies/Tvshows/MovieSets sorted by name by default (Seasons and Episodes of TvShows should be sorted numerically by Season / Episode ID). Introduce columns with release year / air date and the metadata availability bits. Make the entries sortable by each column.
+Job 17. put the default storage of the Configuration and the database into a directory of the users HOME directory. For example under ~/.local/share/tmm-rust/. Add the routines to determine that under all circumstances and create it if necessary.
+

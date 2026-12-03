@@ -17,6 +17,7 @@ tmm-core = { path = "../core" }
 tmm-parsers = { path = "../parsers" }
 tmm-storage = { path = "../storage" }
 tmm-scraper = { path = "../scraper" }
+dirs = "5.0"
 uuid = { version = "1.0", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
