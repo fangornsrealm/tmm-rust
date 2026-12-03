@@ -549,6 +549,51 @@ pub fn save_movie_sets(
 ///    `GET /collection/{id}` and fill name / plot / year.
 /// 4. Add the movie to the set, and persist movie + set.
 ///
+/// Job 17: remove the selected entry from the UI *and* from storage + DB
+/// (the "Remove entry" dialog). Returns a status-bar message.
+pub fn remove_entry(app: &mut crate::app::App, row_id: u64) -> String {
+    let row = app.rows.iter().find(|r| r.id == row_id);
+    let Some(row) = row else {
+        return "Remove: nothing selected.".into();
+    };
+    let cat = app.category;
+    let title = row.title.clone();
+    // Delete from the JSON + DB stores when the row points at a real entity.
+    if !row.uuid.is_empty() {
+        if let Ok(uuid) = uuid::Uuid::parse_str(&row.uuid) {
+            match cat {
+                crate::model::Category::Movies => {
+                    if let Ok(ms) = tmm_storage::movie_store::MovieStore::new(&app.storage_dir) {
+                        let _ = ms.delete_movie(&uuid);
+                    }
+                    if let Ok(db) = open_database(&app.storage_dir) {
+                        let _ = db.delete_movie(&uuid);
+                    }
+                }
+                crate::model::Category::TvShows => {
+                    if let Ok(ts) = tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir) {
+                        let _ = ts.delete_tvshow(&uuid);
+                    }
+                    if let Ok(db) = open_database(&app.storage_dir) {
+                        let _ = db.delete_tvshow(&uuid);
+                    }
+                }
+                crate::model::Category::MovieSets => {
+                    if let Ok(ss) = tmm_storage::movie_set_store::MovieSetStore::new(&app.storage_dir) {
+                        let _ = ss.delete_movie_set(&uuid);
+                    }
+                    // The DB has no per-set delete; the JSON store is the source
+                    // of truth for sets, and `rebuild_rows` re-derives the rows.
+                }
+            }
+        }
+    }
+    // `rebuild_rows` re-loads from the DB, rebuilds `app.rows` (dropping the
+    // deleted entry) and resets the selection.
+    let (nm, ns, nt) = rebuild_rows(app);
+    format!("Removed '{title}'. Library: {nm} movies, {ns} shows, {nt} sets")
+}
+
 /// Job 17: create a brand-new, empty movie set (Java "New blank set" /
 /// `MovieSetSearchAction` starting point) and persist it. Returns a
 /// status-bar message.

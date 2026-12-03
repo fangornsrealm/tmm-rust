@@ -1860,7 +1860,7 @@ fn dlg_del(ui: &mut egui::Ui, app: &mut App) {
             .wrap_mode(egui::TextWrapMode::Extend));
             ui.add_space(4.0);
             ui.add(
-                egui::Label::new(egui::RichText::new("Visual only — no files on disk are touched by this rebuild.").color(TEXT_DIM).size(11.0))
+                egui::Label::new(egui::RichText::new("This removes the entry from the library (metadata stores + database). Media files on disk are not touched.").color(TEXT_DIM).size(11.0))
                     .wrap_mode(egui::TextWrapMode::Extend),
             );
             ui.add_space(12.0);
@@ -1871,10 +1871,8 @@ fn dlg_del(ui: &mut egui::Ui, app: &mut App) {
                     }
                     if ui.add(egui::Button::new("Remove")).clicked() {
                         let id = app.selected;
-                        app.rows.retain(|r| r.id != id);
-                        app.selected = 0;
+                        app.status = crate::backend::remove_entry(app, id);
                         app.del_open = false;
-                        app.status = "Entry removed (visual only).".into();
                     }
                 });
             });
