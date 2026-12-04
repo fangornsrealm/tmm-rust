@@ -1399,6 +1399,112 @@ pub fn write_nfos(app: &mut crate::app::App) -> String {
     }
 }
 
+// ── Play / Open folder (Java: MoviePlayAction / MovieOpenFolderAction) ──
+
+/// Open a file or folder with the OS default handler. On Linux this is
+/// `xdg-open`; on macOS `open`; on Windows `explorer`/`start`.
+/// Returns `Ok(())` when the command was launched, `Err(_)` otherwise.
+fn open_with_os(target: &std::path::Path) -> std::io::Result<()> {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        // `explorer` opens folders; `start` (via cmd) opens files.
+        if target.is_dir() { "explorer" } else { "cmd" }
+    } else {
+        "xdg-open"
+    };
+    let mut cmd = std::process::Command::new(program);
+    if cfg!(windows) && target.is_file() {
+        cmd.arg("/c").arg("start").arg("").arg(target);
+    } else {
+        cmd.arg(target);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn().map(|_| ())
+}
+
+/// The primary video file of an entity, chosen the same way the Java
+/// `MediaFileHelper.getMainVideoFile` does: the first file of type VIDEO
+/// (falling back to any file when nothing is marked as VIDEO).
+fn main_video_path(files: &HashMap<Uuid, CoreMediaFile>, ids: &[Uuid]) -> Option<std::path::PathBuf> {
+    let video = ids.iter().find_map(|id| files.get(id)).filter(|f| f.file_type.eq_ignore_ascii_case("VIDEO")).map(|f| f.file_path.clone());
+    video.or_else(|| ids.iter().find_map(|id| files.get(id)).map(|f| f.file_path.clone()))
+}
+
+/// Play the selected entry (Java `MoviePlayAction` / `TvShowPlayAction`):
+/// open the primary video file with the OS default player. For TV shows the
+/// first episode's video is used.
+pub fn play_selected(app: &mut crate::app::App) -> String {
+    let row = app.rows.iter().find(|r| r.id == app.selected);
+    let Some(row) = row else {
+        return "Play: nothing selected.".into();
+    };
+    let (movies, _shows, _sets, files) = load_from_db(&app.storage_dir);
+    let Some(uuid) = Uuid::parse_str(&row.uuid).ok() else {
+        return "Play: the selected entry has no library id (in-memory sample).".into();
+    };
+    let video = if row.category == crate::model::Category::TvShows {
+        let show = _shows.iter().find(|s| s.id == uuid);
+        show.and_then(|s| {
+            s.episodes
+                .iter()
+                .find_map(|ep| main_video_path(&files, &ep.media_files))
+                .or_else(|| main_video_path(&files, &s.media_files))
+        })
+    } else {
+        movies.iter().find(|m| m.id == uuid).and_then(|m| main_video_path(&files, &m.media_files))
+    };
+    let Some(video) = video else {
+        return format!("Play: no video file on disk for '{}'.", row.title);
+    };
+    match open_with_os(&video) {
+        Ok(()) => format!("Playing '{}' with the system player.", row.title),
+        Err(e) => format!("Play: could not launch a player ({e})."),
+    }
+}
+
+/// Open the folder of the selected entry in the file manager (Java
+/// `MovieOpenFolderAction` / `TvShowOpenFolderAction`).
+pub fn open_folder(app: &mut crate::app::App) -> String {
+    let row = app.rows.iter().find(|r| r.id == app.selected);
+    let Some(row) = row else {
+        return "Open folder: nothing selected.".into();
+    };
+    let (movies, _shows, _sets, _files) = load_from_db(&app.storage_dir);
+    let Some(uuid) = Uuid::parse_str(&row.uuid).ok() else {
+        return "Open folder: the selected entry has no library id (in-memory sample).".into();
+    };
+    let show_folder = |p: &std::path::PathBuf| -> Option<std::path::PathBuf> {
+        let season = p.parent()?.to_path_buf();
+        if season
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase().starts_with("season"))
+            .unwrap_or(false)
+        {
+            season.parent().map(|p| p.to_path_buf())
+        } else {
+            Some(season)
+        }
+    };
+    let folder = if row.category == crate::model::Category::TvShows {
+        _shows.iter().find(|s| s.id == uuid).and_then(|s| s.file_path.as_ref().and_then(show_folder))
+    } else {
+        movies.iter().find(|m| m.id == uuid).and_then(|m| {
+            m.file_path.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()))
+                .or_else(|| m.nfo_path.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf())))
+        })
+    };
+    let Some(folder) = folder else {
+        return format!("Open folder: no folder on disk for '{}'.", row.title);
+    };
+    match open_with_os(&folder) {
+        Ok(()) => format!("Opened the folder of '{}' in the file manager.", row.title),
+        Err(e) => format!("Open folder: could not launch the file manager ({e})."),
+    }
+}
+
 // ── Map tmm-core → LAF Row ────────────────────────────────────────────
 
 /// Movie → Row (the LAF's table row).

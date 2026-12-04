@@ -98,6 +98,7 @@ impl Icons {
         Self::register(ctx, &mut map, "remove",          include_bytes!("../assets/png/remove.png"));
         Self::register(ctx, &mut map, "close",           include_bytes!("../assets/png/close.png"));
         Self::register(ctx, &mut map, "nfo",             include_bytes!("../assets/png/nfo.png"));
+        Self::register(ctx, &mut map, "play_folder",     include_bytes!("../assets/png/play_folder.png"));
         Self::register(ctx, &mut map, "category_movies", include_bytes!("../assets/png/category_movies.png"));
         Self::register(ctx, &mut map, "category_tv",     include_bytes!("../assets/png/category_tv.png"));
         Self::register(ctx, &mut map, "category_sets",   include_bytes!("../assets/png/category_sets.png"));
@@ -2302,6 +2303,15 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
         } else if ui.add(egui::Button::new("NFO")).clicked() {
             app.status = crate::backend::write_nfos(app);
         }
+        ui.add(egui::Separator::default().vertical());
+        dialog_dropdown(ui, app, "play_folder", "Play & folder",
+            &["Play selected", "Open folder of selected"],
+            |app, what| {
+                app.status = match what {
+                    "Play selected" => crate::backend::play_selected(app),
+                    _ => crate::backend::open_folder(app),
+                };
+            });
         ui.add(egui::Separator::default().vertical());
         dialog_dropdown(ui, app, "new_set", "Movie sets",
             &["New blank set", "Link available movies (TMDB)"],
