@@ -663,7 +663,7 @@ pub fn apply_details_to_show(
 }
 
 /// Parse an ISO date or datetime from TMDB ("2010-06-16" or "2010-07-15T00:00:00.000Z").
-fn parse_iso_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+pub fn parse_iso_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     let s = s.trim();
     if s.is_empty() {
         return None;

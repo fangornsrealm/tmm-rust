@@ -362,6 +362,23 @@ impl TvShow {
         }
     }
 
+    /// Remove every "dummy" episode (Java `TvShow.removeAllDummyEpisodes`):
+    /// an episode with no media file is a placeholder created by scraping;
+    /// dropping it also trims the per-season episode counters.
+    pub fn remove_dummy_episodes(&mut self) -> usize {
+        let before = self.episodes.len();
+        self.episodes.retain(|e| !e.media_files.is_empty());
+        let removed = before - self.episodes.len();
+        for season in &mut self.seasons {
+            season.episode_count = self
+                .episodes
+                .iter()
+                .filter(|e| e.season_number == season.season_number)
+                .count() as u32;
+        }
+        removed
+    }
+
     /// Parse this TV show from a Kodi/tvdb NFO XML document.
     pub fn from_nfo(xml: &str) -> Result<Self, NfoError> {
         crate::nfo::tvshow::parse_nfo(xml)
@@ -587,5 +604,30 @@ pub fn parse_episode_nfo(content: &str) -> Result<Episode, NfoError> {
 impl Default for TvShow {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_dummy_episodes_drops_only_ep_without_media() {
+        let mut s = TvShow::new();
+        let mut keep = Episode::default();
+        keep.season_number = 1;
+        keep.episode_number = 1;
+        keep.media_files.push(uuid::Uuid::new_v4());
+        let dummy = Episode::default();
+        s.episodes = vec![dummy.clone(), keep.clone()];
+        let mut season = Season::new(1);
+        season.episode_count = 2;
+        s.seasons = vec![season];
+
+        let removed = s.remove_dummy_episodes();
+        assert_eq!(removed, 1);
+        assert_eq!(s.episodes.len(), 1);
+        assert_eq!(s.episodes[0].episode_number, keep.episode_number);
+        assert_eq!(s.seasons[0].episode_count, 1);
     }
 }

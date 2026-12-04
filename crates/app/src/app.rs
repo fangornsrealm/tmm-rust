@@ -2367,9 +2367,16 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
         dialog_dropdown(ui, app, "search", "Search & scrape",
             &["Search & identify selected", "Search & identify current",
               "New movies", "New seasons", "New episodes",
-              "Selected: scrape details", "Selected: download missing"],
+              "Selected: scrape details", "Selected: download missing",
+              "TV: scrape missing episodes", "TV: remove missing episodes"],
             |app, what| match what {
                 "Search & identify selected" | "Search & identify current" => app.open_search(),
+                "TV: scrape missing episodes" => {
+                    app.status = crate::backend::scrape_missing_episodes(app);
+                }
+                "TV: remove missing episodes" => {
+                    app.status = crate::backend::remove_missing_episodes(app);
+                }
                 w => crate::backend::scrape_search(app, w),
             });
         ui.add(egui::Separator::default().vertical());

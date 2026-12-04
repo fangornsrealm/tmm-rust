@@ -1767,6 +1767,185 @@ pub fn bulk_edit(app: &mut crate::app::App) -> String {
     msg
 }
 
+// ── TV missing episodes (Java: TvShowScrapeMissingEpisodesAction / ────
+// ── TvShowRemoveMissingEpisodesAction) ────────────────────────────────
+
+/// Scrape the selected TV shows with TMDB and keep *all* episodes the
+/// provider reports — i.e. add the ones missing locally (Java
+/// `TvShowScrapeMissingEpisodesAction` runs a full `TvShowScrapeTask` with
+/// `doSearch=false`, which merges every provider episode into the show).
+/// Shows without a TMDB id are skipped and counted.
+pub fn scrape_missing_episodes(app: &mut crate::app::App) -> String {
+    let mut targets: std::collections::HashSet<u64> = app.multi.clone();
+    if targets.is_empty() {
+        if !app.rows.iter().any(|r| r.id == app.selected) {
+            return "Missing episodes: nothing selected.".into();
+        }
+        targets.insert(app.selected);
+    }
+    let (_movies, shows, _sets, _files) = load_from_db(&app.storage_dir);
+    let row_by_id: std::collections::HashMap<u64, &crate::model::Row> =
+        app.rows.iter().map(|r| (r.id, r)).collect();
+    let uuids: std::collections::HashSet<Uuid> = targets
+        .iter()
+        .filter_map(|&rid| row_by_id.get(&rid))
+        .filter(|r| r.category == crate::model::Category::TvShows)
+        .filter_map(|r| Uuid::parse_str(&r.uuid).ok())
+        .collect();
+    let key = app.opt_tmdb_key.trim().to_string();
+    let scraper = tmm_scraper::tmdb::TmdbScraper::new(key);
+
+    let mut n_ok = 0usize;
+    let mut n_added = 0usize;
+    let mut n_no_id = 0usize;
+    let mut errs = Vec::<String>::new();
+    let mut updated = Vec::<TvShow>::new();
+    for s in shows.iter().filter(|s| uuids.contains(&s.id)) {
+        let before = s.episodes.len();
+        let mut scraped = match scraper.scrape_show(s) {
+            Ok(scraped) => scraped,
+            Err(e) => {
+                if s.ids.tmdb_id.is_none() {
+                    n_no_id += 1;
+                    continue;
+                }
+                errs.push(format!("'{}': {e}", s.title));
+                continue;
+            }
+        };
+        // Fill episodes missing inside *known* seasons: `scrape_show` only
+        // adds whole new seasons. For every season we already have, fetch
+        // the provider's episode list and add the ones not present yet
+        // (the Java full-scrape merge with `doSearch=false`).
+        if let Some(tmdb_id) = scraped.ids.tmdb_id {
+            let season_numbers: Vec<u32> = scraped.seasons.iter().map(|x| x.season_number).collect();
+            for n in season_numbers {
+                let have: std::collections::HashSet<u32> = scraped
+                    .episodes
+                    .iter()
+                    .filter(|e| e.season_number == n)
+                    .map(|e| e.episode_number)
+                    .collect();
+                if let Ok(ps) = scraper.get_show_season(tmdb_id, n) {
+                    for pe in &ps.episodes {
+                        if !have.contains(&pe.episode_number) {
+                            use tmm_core::tvshow::Episode;
+                            let ep = Episode {
+                                episode_number: pe.episode_number,
+                                season_number: n,
+                                title: pe.title.clone(),
+                                plot: if pe.overview.is_empty() {
+                                    None
+                                } else {
+                                    Some(pe.overview.clone())
+                                },
+                                release_date: tmm_scraper::tmdb::parse_iso_date(&pe.air_date),
+                                runtime: if pe.runtime > 0 { Some(pe.runtime) } else { None },
+                                ..Default::default()
+                            };
+                            scraped.episodes.push(ep);
+                        }
+                    }
+                    if let Some(i) = scraped.seasons.iter().position(|x| x.season_number == n) {
+                        scraped.seasons[i].episode_count = scraped
+                            .episodes
+                            .iter()
+                            .filter(|e| e.season_number == n)
+                            .count() as u32;
+                    }
+                }
+            }
+            scraped.episodes.sort_by_key(|e| (e.season_number, e.episode_number));
+        }
+        let added = scraped.episodes.len().saturating_sub(before);
+        n_added += added;
+        n_ok += 1;
+        updated.push(scraped);
+    }
+
+    if n_ok > 0 {
+        if let Ok(store) = tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir) {
+            for s in &updated {
+                if store.save_tvshow(s).is_err() {
+                    errs.push(format!("save '{}'", s.title));
+                }
+            }
+        }
+        if let Ok(db) = open_database(&app.storage_dir) {
+            for s in &updated {
+                let _ = db.upsert_tvshow(s);
+            }
+        }
+        rebuild_rows(app);
+    }
+
+    let mut msg = format!(
+        "Missing episodes: {n_ok} show(s) scraped, {n_added} episode(s) added"
+    );
+    if n_no_id > 0 {
+        msg.push_str(&format!(" ({n_no_id} without a TMDB id skipped)"));
+    }
+    if !errs.is_empty() {
+        msg.push_str(&format!(" — {}/s failed: {}", errs.len(), errs.first().unwrap_or(&String::new())));
+    }
+    msg
+}
+
+/// Remove all placeholder ("dummy") episodes — episodes without a media
+/// file — from the selected TV shows (Java
+/// `TvShowRemoveMissingEpisodesAction` → `TvShow.removeAllDummyEpisodes`).
+pub fn remove_missing_episodes(app: &mut crate::app::App) -> String {
+    let mut targets: std::collections::HashSet<u64> = app.multi.clone();
+    if targets.is_empty() {
+        if !app.rows.iter().any(|r| r.id == app.selected) {
+            return "Remove missing episodes: nothing selected.".into();
+        }
+        targets.insert(app.selected);
+    }
+    let (_movies, shows, _sets, _files) = load_from_db(&app.storage_dir);
+    let row_by_id: std::collections::HashMap<u64, &crate::model::Row> =
+        app.rows.iter().map(|r| (r.id, r)).collect();
+    let uuids: std::collections::HashSet<Uuid> = targets
+        .iter()
+        .filter_map(|&rid| row_by_id.get(&rid))
+        .filter(|r| r.category == crate::model::Category::TvShows)
+        .filter_map(|r| Uuid::parse_str(&r.uuid).ok())
+        .collect();
+
+    let mut n_ok = 0usize;
+    let mut n_removed = 0usize;
+    let mut errs = Vec::<String>::new();
+    let mut updated = Vec::<TvShow>::new();
+    for s in shows.iter().filter(|s| uuids.contains(&s.id)) {
+        let mut u = s.clone();
+        n_removed += u.remove_dummy_episodes();
+        u.last_modified = chrono::Utc::now();
+        n_ok += 1;
+        updated.push(u);
+    }
+    if n_ok == 0 {
+        return "Remove missing episodes: no TV shows in the selection.".into();
+    }
+    if let Ok(store) = tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir) {
+        for s in &updated {
+            if store.save_tvshow(s).is_err() {
+                errs.push(format!("save '{}'", s.title));
+            }
+        }
+    }
+    if let Ok(db) = open_database(&app.storage_dir) {
+        for s in &updated {
+            let _ = db.upsert_tvshow(s);
+        }
+    }
+    rebuild_rows(app);
+    let mut msg = format!("Removed {n_removed} missing/dummy episode(s) from {n_ok} show(s)");
+    if !errs.is_empty() {
+        msg.push_str(&format!(" — {} failed", errs.len()));
+    }
+    msg
+}
+
 // ── Map tmm-core → LAF Row ────────────────────────────────────────────
 
 /// Movie → Row (the LAF's table row).
