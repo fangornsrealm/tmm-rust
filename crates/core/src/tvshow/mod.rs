@@ -277,6 +277,10 @@ pub struct TvShow {
     /// Metadata locked in TMM
     #[serde(default)]
     pub locked: bool,
+    /// The entry was added in the current session (Java `newlyAdded`);
+    /// reset by "Reset new flag" and by a successful datasource refresh.
+    #[serde(default)]
+    pub newly_added: bool,
     /// Countries of production
     #[serde(default)]
     pub countries: Vec<String>,
@@ -345,6 +349,7 @@ impl TvShow {
             runtime: None,
             note: None,
             locked: false,
+            newly_added: false,
             countries: Vec::new(),
             tags: Vec::new(),
             source: None,

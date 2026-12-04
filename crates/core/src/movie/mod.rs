@@ -207,6 +207,10 @@ pub struct Movie {
     /// Whether metadata is locked in TMM
     #[serde(default)]
     pub locked: bool,
+    /// The entry was added in the current session (Java `Movie.newlyAdded`);
+    /// reset by "Reset new flag" and by a successful datasource refresh.
+    #[serde(default)]
+    pub newly_added: bool,
     /// Linked TV show (showlink)
     #[serde(default)]
     pub showlinks: Vec<String>,
@@ -279,6 +283,7 @@ impl Movie {
             english_title: None,
             note: None,
             locked: false,
+            newly_added: false,
             showlinks: Vec::new(),
             source: None,
             original_filename: None,

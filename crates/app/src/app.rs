@@ -2313,6 +2313,12 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
                 };
             });
         ui.add(egui::Separator::default().vertical());
+        dialog_dropdown(ui, app, "edit", "Lock & flags",
+            &["Lock selected", "Unlock selected", "Reset new flag"],
+            |app, what| {
+                app.status = crate::backend::lock_reset(app, what);
+            });
+        ui.add(egui::Separator::default().vertical());
         dialog_dropdown(ui, app, "new_set", "Movie sets",
             &["New blank set", "Link available movies (TMDB)"],
             |app, what| {

@@ -1505,6 +1505,125 @@ pub fn open_folder(app: &mut crate::app::App) -> String {
     }
 }
 
+// ── Lock / Unlock / Reset-new-flag (Java: MovieLockAction / ──────────
+// ── MovieUnlockAction / MovieResetNewFlagAction / TvShow* variants) ──
+
+/// Lock / unlock the metadata of the selected entries, or reset the "newly
+/// added" flag — whichever the toolbar requested. Mirrors the Java actions:
+///
+///   * "Lock"          → `locked = true`
+///   * "Unlock"        → `locked = false`
+///   * "Reset new flag"→ `newly_added = false`
+///
+/// Applied to every *selected* entry of the current category (movies / TV
+/// shows); the change is persisted to the JSON store + SQLite DB, and the
+/// selection's NFO is rewritten (the Java code calls `writeNFO()` after
+/// locking). Returns a status-bar message.
+pub fn lock_reset(app: &mut crate::app::App, what: &str) -> String {
+    let mut targets: std::collections::HashSet<u64> = app.multi.clone();
+    if targets.is_empty() {
+        if !app.rows.iter().any(|r| r.id == app.selected) {
+            return "Nothing selected — select at least one entry first.".into();
+        }
+        targets.insert(app.selected);
+    }
+    let cat = app.category;
+    let (movies, shows, _sets, _files) = load_from_db(&app.storage_dir);
+    let row_by_id: std::collections::HashMap<u64, &crate::model::Row> =
+        app.rows.iter().map(|r| (r.id, r)).collect();
+    let selected_uuids: std::collections::HashSet<Uuid> = targets
+        .iter()
+        .filter_map(|&rid| row_by_id.get(&rid))
+        .filter(|r| r.category == cat)
+        .filter_map(|r| Uuid::parse_str(&r.uuid).ok())
+        .collect();
+
+    let mut n_movies = 0usize;
+    let mut n_shows = 0usize;
+    let mut n_wrote_nfo = 0usize;
+    let mut n_errs = Vec::<String>::new();
+
+    if cat == crate::model::Category::Movies {
+        let mut updated = Vec::<Movie>::new();
+        for m in movies.iter().filter(|m| selected_uuids.contains(&m.id)) {
+            let mut u = m.clone();
+            match what {
+                "Lock" => u.locked = true,
+                "Unlock" => u.locked = false,
+                "Reset new flag" => u.newly_added = false,
+                _ => {}
+            }
+            u.touch();
+            // The Java code re-writes the NFO after locking. Reuse our
+            // writer so the flag is visible to Kodi.
+            if let Some(ref nfo) = u.nfo_path {
+                let xml = tmm_core::nfo::movie::to_nfo(&u);
+                if write_nfo_file(nfo, &xml, &mut n_errs) {
+                    n_wrote_nfo += 1;
+                }
+            }
+            updated.push(u);
+        }
+        if let Ok(store) = tmm_storage::movie_store::MovieStore::new(&app.storage_dir) {
+            for m in &updated {
+                if store.save_movie(m).is_err() {
+                    n_errs.push(format!("save '{}': failed", m.title));
+                }
+            }
+        }
+        if let Ok(db) = open_database(&app.storage_dir) {
+            for m in &updated {
+                let _ = db.upsert_movie(m);
+            }
+        }
+        n_movies = updated.len();
+    } else if cat == crate::model::Category::TvShows {
+        let mut updated = Vec::<TvShow>::new();
+        for s in shows.iter().filter(|s| selected_uuids.contains(&s.id)) {
+            let mut u = s.clone();
+            match what {
+                "Lock" => u.locked = true,
+                "Unlock" => u.locked = false,
+                "Reset new flag" => u.newly_added = false,
+                _ => {}
+            }
+            u.last_modified = chrono::Utc::now();
+            if let Some(ref nfo) = u.nfo_path {
+                let xml = tmm_core::nfo::tvshow::to_nfo(&u);
+                if write_nfo_file(nfo, &xml, &mut n_errs) {
+                    n_wrote_nfo += 1;
+                }
+            }
+            updated.push(u);
+        }
+        if let Ok(store) = tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir) {
+            for s in &updated {
+                if store.save_tvshow(s).is_err() {
+                    n_errs.push(format!("save '{}': failed", s.title));
+                }
+            }
+        }
+        if let Ok(db) = open_database(&app.storage_dir) {
+            for s in &updated {
+                let _ = db.upsert_tvshow(s);
+            }
+        }
+        n_shows = updated.len();
+    } else {
+        return "Lock / Unlock / Reset-new-flag only applies to movies and TV shows.".into();
+    }
+
+    let n = n_movies + n_shows;
+    let mut msg = format!("{what}: {n} entr(y/ies) updated");
+    if n_wrote_nfo > 0 {
+        msg.push_str(&format!(", {n_wrote_nfo} NFO file(s) rewritten"));
+    }
+    if !n_errs.is_empty() {
+        msg.push_str(&format!(", {} failed — {}", n_errs.len(), n_errs.first().unwrap_or(&String::new())));
+    }
+    msg
+}
+
 // ── Map tmm-core → LAF Row ────────────────────────────────────────────
 
 /// Movie → Row (the LAF's table row).
