@@ -97,6 +97,7 @@ impl Icons {
         Self::register(ctx, &mut map, "add",             include_bytes!("../assets/png/add.png"));
         Self::register(ctx, &mut map, "remove",          include_bytes!("../assets/png/remove.png"));
         Self::register(ctx, &mut map, "close",           include_bytes!("../assets/png/close.png"));
+        Self::register(ctx, &mut map, "nfo",             include_bytes!("../assets/png/nfo.png"));
         Self::register(ctx, &mut map, "category_movies", include_bytes!("../assets/png/category_movies.png"));
         Self::register(ctx, &mut map, "category_tv",     include_bytes!("../assets/png/category_tv.png"));
         Self::register(ctx, &mut map, "category_sets",   include_bytes!("../assets/png/category_sets.png"));
@@ -2293,6 +2294,14 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
             &["Rename video", "Rename subs", "Merge duplicates",
               "Selected: rename video", "Selected: rename subs", "Selected: merge dups"],
             |app, what| crate::backend::rename_cleanup(app, what));
+        ui.add(egui::Separator::default().vertical());
+        if let Some(img) = app.icons.image("nfo", 16.0) {
+            if ui.add(egui::Button::image_and_text(img, "NFO")).clicked() {
+                app.status = crate::backend::write_nfos(app);
+            }
+        } else if ui.add(egui::Button::new("NFO")).clicked() {
+            app.status = crate::backend::write_nfos(app);
+        }
         ui.add(egui::Separator::default().vertical());
         dialog_dropdown(ui, app, "new_set", "Movie sets",
             &["New blank set", "Link available movies (TMDB)"],

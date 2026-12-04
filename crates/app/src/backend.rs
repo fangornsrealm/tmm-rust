@@ -1248,6 +1248,157 @@ pub fn scan_tv(dirs: &[std::path::PathBuf]) -> (Vec<TvShow>, HashMap<Uuid, CoreM
     (shows, files)
 }
 
+// ── Write NFOs (Java: MovieRewriteNfoAction / TvShowRewriteNfoAction / ──
+// ── TvShowRewriteEpisodeNfoAction / MovieSetRewriteNfoAction) ──────────
+
+/// Write one NFO file, creating parent directories as needed.
+/// Returns `true` on success and appends a human-readable error on failure.
+fn write_nfo_file(path: &std::path::Path, xml: &str, errors: &mut Vec<String>) -> bool {
+    if let Some(parent) = path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            errors.push(format!("{parent:?}: {e}"));
+            return false;
+        }
+    }
+    match std::fs::write(path, xml) {
+        Ok(()) => true,
+        Err(e) => {
+            errors.push(format!("{path:?}: {e}"));
+            false
+        }
+    }
+}
+
+/// Write Kodi-style NFO files for the selected entries (or the whole
+/// current category when nothing is selected):
+///
+///   * Movies  → `<video>.nfo` next to the video (or `movie.nfo` in the
+///               movie folder, or `<storage>/nfo_out/<title>.nfo` when the
+///               library files are not on disk).
+///   * TV shows → `tvshow.nfo` in the show folder + one `<video>.nfo` per
+///               episode that has a video file.
+///   * Sets    → `set.nfo` (Java `MovieSetNfoNaming::KODI2_NFO`) in the
+///               folder of the set's first movie, or `<storage>/nfo_out/`
+///               when none of the members are on disk.
+///
+/// Returns a status-bar message.
+pub fn write_nfos(app: &mut crate::app::App) -> String {
+    let (movies, shows, sets, files) = load_from_db(&app.storage_dir);
+    let cat = app.category;
+
+    // Which rows act on: the selection when non-empty, else the category.
+    let targets: std::collections::HashSet<u64> = if !app.multi.is_empty() {
+        app.multi.clone()
+    } else {
+        app.rows.iter().filter(|r| r.category == cat).map(|r| r.id).collect()
+    };
+    if targets.is_empty() {
+        return "Write NFOs: nothing to write (no rows in the current category).".into();
+    }
+    let uuids: std::collections::HashSet<Uuid> = targets
+        .iter()
+        .filter_map(|&rid| app.rows.iter().find(|r| r.id == rid))
+        .filter_map(|r| Uuid::parse_str(&r.uuid).ok())
+        .collect();
+
+    let mut n_wrote = 0usize;
+    let mut n_errs = Vec::<String>::new();
+    let fallback_dir = app.storage_dir.join("nfo_out");
+
+    if cat == crate::model::Category::Movies {
+        for m in movies.iter().filter(|m| uuids.contains(&m.id)) {
+            let xml = tmm_core::nfo::movie::to_nfo(m);
+            // 1) existing NFO path, 2) next to the video, 3) fallback.
+            let path = m
+                .nfo_path
+                .clone()
+                .or_else(|| {
+                    m.file_path
+                        .as_ref()
+                        .map(|p| p.with_extension("nfo"))
+                })
+                .or_else(|| {
+                    m.file_path
+                        .as_ref()
+                        .and_then(|p| p.parent())
+                        .map(|p| p.join("movie.nfo"))
+                })
+                .unwrap_or_else(|| {
+                    let safe = m.title.chars().take(80).collect::<String>();
+                    fallback_dir.join(format!("{}.nfo", safe))
+                });
+            if write_nfo_file(&path, &xml, &mut n_errs) {
+                n_wrote += 1;
+            }
+        }
+    } else if cat == crate::model::Category::TvShows {
+        for s in shows.iter().filter(|s| uuids.contains(&s.id)) {
+            // show folder = two levels above `<show>/Season NN/*.ext`.
+            let show_folder = s
+                .file_path
+                .as_ref()
+                .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+                .and_then(|season| {
+                    if season
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase().starts_with("season"))
+                        .unwrap_or(false)
+                    {
+                        season.parent().map(|p| p.to_path_buf())
+                    } else {
+                        Some(season)
+                    }
+                });
+            if let Some(folder) = &show_folder {
+                if write_nfo_file(&folder.join("tvshow.nfo"), &tmm_core::nfo::tvshow::to_nfo(s), &mut n_errs) {
+                    n_wrote += 1;
+                }
+            }
+            // One NFO per episode that has a video file.
+            for ep in &s.episodes {
+                let Some(video) = ep.media_files.iter().find_map(|fid| files.get(fid)).filter(|f| f.file_type.eq_ignore_ascii_case("VIDEO")) else {
+                    continue;
+                };
+                let nfo = video.file_path.with_extension("nfo");
+                if write_nfo_file(&nfo, &tmm_core::nfo::episode::to_nfo(ep), &mut n_errs) {
+                    n_wrote += 1;
+                }
+            }
+        }
+    } else {
+        // Movie sets: set.nfo next to the first member's folder.
+        for set in sets.iter().filter(|s| uuids.contains(&s.id)) {
+            let xml = tmm_core::nfo::movieset::to_nfo(set);
+            let folder = set
+                .movie_ids
+                .iter()
+                .filter_map(|id| movies.iter().find(|m| &m.id == id))
+                .filter_map(|m| m.file_path.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf())))
+                .next();
+            let path = match folder {
+                Some(f) => f.join("set.nfo"),
+                None => {
+                    let safe = set.name.chars().take(80).collect::<String>();
+                    fallback_dir.join(format!("{}.nfo", safe))
+                }
+            };
+            if write_nfo_file(&path, &xml, &mut n_errs) {
+                n_wrote += 1;
+            }
+        }
+    }
+
+    if n_errs.is_empty() {
+        format!("Wrote {n_wrote} NFO file(s) for the {} category.", cat.label())
+    } else {
+        format!(
+            "Wrote {n_wrote} NFO file(s), {} failed — {}",
+            n_errs.len(),
+            n_errs.first().unwrap_or(&String::new())
+        )
+    }
+}
+
 // ── Map tmm-core → LAF Row ────────────────────────────────────────────
 
 /// Movie → Row (the LAF's table row).

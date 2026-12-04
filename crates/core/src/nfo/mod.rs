@@ -4,7 +4,9 @@
 //! event-based XML parsing of the Kodi-style NFO format (movies and TV
 //! shows), plus serialization back to XML.
 
+pub mod episode;
 pub mod movie;
+pub mod movieset;
 pub mod tvshow;
 
 use chrono::{DateTime, Utc};

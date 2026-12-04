@@ -22,6 +22,8 @@ Job 17. [DONE] Implement all the things that are just stubs at the moment. Also 
     (would need new dialogs for the cast/files lists; cast is already viewable in the
     Cast panel and files in the Files panel).
 
+Job 18. Review the Original JAVA code and implement missing features in order of importance.
+
 Environment="OLLAMA_HOST=0.0.0.0:11434"
 Environment="OLLAMA_VULKAN=1"
 Environment="OLLAMA_FLASH_ATTENTION=1"
