@@ -290,6 +290,22 @@ pub struct App {
     pub add_year: String,
     pub del_open: bool,
 
+    // ── Bulk edit dialog (Java: MovieBulkEditAction / BulkEditDialog) ──
+    /// Open flag for the Bulk-edit window (Edit → Bulk edit).
+    pub bulk_open: bool,
+    /// Which fields the bulk edit applies to (unapplied fields untouched).
+    pub bulk_year: bool,
+    pub bulk_language: bool,
+    pub bulk_genres: bool,
+    pub bulk_watched: bool,
+    pub bulk_rating: bool,
+    /// Working values.
+    pub bulk_year_value: String,
+    pub bulk_language_value: String,
+    pub bulk_genres_value: String,
+    pub bulk_watched_value: bool,
+    pub bulk_rating_value: String,
+
     // ── Edit details dialog ───────────────────────────────────────────
     /// Open flag for the Edit details window (Edit → Edit details).
     pub edit_open: bool,
@@ -389,6 +405,19 @@ impl App {
             add_title: String::new(),
             add_year: String::new(),
             del_open: false,
+            bulk_open: false,
+            bulk_year: false,
+            bulk_language: false,
+            bulk_genres: false,
+            bulk_watched: false,
+            bulk_rating: false,
+            bulk_year_value: String::new(),
+            bulk_language_value: String::new(),
+            bulk_genres_value: String::new(),
+            // Defaults to "mark watched" — the common case for the
+            // bulk-edit action (Java BulkEditDialog).
+            bulk_watched_value: true,
+            bulk_rating_value: String::new(),
             edit_open: false,
             edit_title: String::new(),
             edit_plot: String::new(),
@@ -1920,6 +1949,77 @@ fn dlg_edit(ui: &mut egui::Ui, app: &mut App) {
         });
 }
 
+// ── Bulk edit dialog (Job 18: Java MovieBulkEditAction / BulkEditDialog) ──
+
+/// Bulk edit dialog (Edit → Bulk edit): apply year / language / genres /
+/// watched / rating to *every selected* entry at once. Un-checked fields
+/// are left untouched (mirrors the Java `BulkEditDialog` semantics of
+/// only applying the fields the user enabled).
+fn dlg_bulk(ui: &mut egui::Ui, app: &mut App) {
+    if !app.bulk_open {
+        return;
+    }
+    let n = if app.multi.is_empty() { 1 } else { app.multi.len() };
+    egui::Window::new(format!("Bulk edit — {n} entr(y/ies) in {}", app.category.label()))
+        .min_size(egui::vec2(440.0, 0.0))
+        .collapsible(false)
+        .resizable(true)
+        .show(ctx_of(ui), |ui| {
+            if app.category == crate::model::Category::MovieSets {
+                ui.add(egui::Label::new(
+                    egui::RichText::new("Bulk edit only applies to movies and TV shows.").color(TEXT_DIM),
+                ).wrap_mode(egui::TextWrapMode::Extend));
+                ui.add_space(10.0);
+            } else {
+                ui.add(egui::Label::new(
+                    egui::RichText::new(format!("Fields marked will be applied to {n} selected {}. Unmarked fields stay untouched.", app.category.label())).color(TEXT_DIM).size(11.0),
+                )
+                .wrap_mode(egui::TextWrapMode::Extend));
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    ui.add(egui::Checkbox::new(&mut app.bulk_year, "Year:"));
+                    ui.add(egui::TextEdit::singleline(&mut app.bulk_year_value).hint_text("e.g. 1999").min_size(egui::vec2(70.0, 20.0)));
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Checkbox::new(&mut app.bulk_language, "Language:"));
+                    ui.add(egui::TextEdit::singleline(&mut app.bulk_language_value).hint_text("e.g. en, de").min_size(egui::vec2(90.0, 20.0)));
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Checkbox::new(&mut app.bulk_genres, "Genres (comma-sep):"));
+                    ui.add(egui::TextEdit::singleline(&mut app.bulk_genres_value).hint_text("e.g. Action, Sci-Fi").min_size(egui::vec2(160.0, 20.0)));
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Checkbox::new(&mut app.bulk_watched, "Watched:"));
+                    if app.bulk_watched {
+                        ui.add(egui::Checkbox::new(&mut app.bulk_watched_value, "mark as watched (untick = reset)"));
+                    }
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Checkbox::new(&mut app.bulk_rating, "Rating (0–10):"));
+                    ui.add(egui::TextEdit::singleline(&mut app.bulk_rating_value).hint_text("e.g. 8.5").min_size(egui::vec2(70.0, 20.0)));
+                });
+                ui.add_space(10.0);
+            }
+
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Cancel")).clicked() {
+                        app.bulk_open = false;
+                    }
+                    if ui.add(egui::Button::new("Apply")).clicked() {
+                        app.status = crate::backend::bulk_edit(app);
+                        app.bulk_open = false;
+                    }
+                });
+            });
+        });
+}
+
 // ── Search & Identify dialog ────────────────────────────────────────────
 
 /// A single result row in the middle list of the Search dialog.
@@ -2274,13 +2374,17 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
             });
         ui.add(egui::Separator::default().vertical());
         dialog_dropdown(ui, app, "edit", "Edit",
-            &["Edit details", "Edit cast", "Edit files",
+            &["Edit details", "Bulk edit selected", "Edit cast", "Edit files",
               "Selected: edit details", "Selected: remove"],
             |app, what| {
                 let n = app.multi.len();
                 app.status = match what {
                     "Edit details" | "Selected: edit details" => {
                         app.open_edit();
+                        return;
+                    }
+                    "Bulk edit selected" => {
+                        app.bulk_open = true;
                         return;
                     }
                     w if w.starts_with("Selected:") => {
@@ -2482,6 +2586,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
             dlg_add(ui, app);
             dlg_del(ui, app);
             dlg_edit(ui, app);
+            dlg_bulk(ui, app);
         });
 }
 

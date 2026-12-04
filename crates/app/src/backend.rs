@@ -1624,6 +1624,149 @@ pub fn lock_reset(app: &mut crate::app::App, what: &str) -> String {
     msg
 }
 
+// ── Bulk edit (Java: MovieBulkEditAction / TvShowBulkEditAction / ─────
+// ── BulkEditDialog) ────────────────────────────────────────────────────
+
+/// Apply the dialog's checked fields to every selected entry of the
+/// current category (movies / TV shows). Unchecked fields stay untouched,
+/// mirroring the Java `BulkEditDialog`. Returns a status-bar message.
+pub fn bulk_edit(app: &mut crate::app::App) -> String {
+    let cat = app.category;
+    if cat == crate::model::Category::MovieSets {
+        return "Bulk edit only applies to movies and TV shows.".into();
+    }
+    let mut targets: std::collections::HashSet<u64> = app.multi.clone();
+    if targets.is_empty() {
+        if !app.rows.iter().any(|r| r.id == app.selected) {
+            return "Bulk edit: nothing selected.".into();
+        }
+        targets.insert(app.selected);
+    }
+    if !(app.bulk_year
+        || app.bulk_language
+        || app.bulk_genres
+        || app.bulk_watched
+        || app.bulk_rating)
+    {
+        return "Bulk edit: no field selected to change.".into();
+    }
+
+    let year = if app.bulk_year { app.bulk_year_value.trim().parse::<i32>().ok() } else { None };
+    let language = if app.bulk_language { Some(app.bulk_language_value.trim().to_string()) } else { None };
+    let genres = if app.bulk_genres {
+        Some(
+            app.bulk_genres_value
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+    let rating = if app.bulk_rating { app.bulk_rating_value.trim().parse::<f32>().ok() } else { None };
+
+    let (movies, shows, _sets, _files) = load_from_db(&app.storage_dir);
+    let row_by_id: std::collections::HashMap<u64, &crate::model::Row> =
+        app.rows.iter().map(|r| (r.id, r)).collect();
+    let selected_uuids: std::collections::HashSet<Uuid> = targets
+        .iter()
+        .filter_map(|&rid| row_by_id.get(&rid))
+        .filter(|r| r.category == cat)
+        .filter_map(|r| Uuid::parse_str(&r.uuid).ok())
+        .collect();
+
+    let mut errs = Vec::<String>::new();
+    let n: usize;
+    if cat == crate::model::Category::Movies {
+        let mut updated = Vec::<Movie>::new();
+        for m in movies.iter().filter(|m| selected_uuids.contains(&m.id)) {
+            let mut u = m.clone();
+            if let Some(y) = year {
+                u.year = Some(y);
+            }
+            if let Some(ref lang) = language {
+                u.language = Some(lang.clone());
+            }
+            if let Some(ref g) = genres {
+                u.genres = g.clone();
+            }
+            if app.bulk_watched {
+                u.watched = app.bulk_watched_value;
+            }
+            if let Some(r) = rating {
+                if let Some(existing) = u.ratings.iter_mut().find(|x| x.user) {
+                    existing.value = r;
+                } else {
+                    u.ratings.push(tmm_core::movie::Rating {
+                        source: "user".into(),
+                        value: r,
+                        user: true,
+                        ..Default::default()
+                    });
+                }
+            }
+            u.touch();
+            updated.push(u);
+        }
+        if let Ok(store) = tmm_storage::movie_store::MovieStore::new(&app.storage_dir) {
+            for m in &updated {
+                if store.save_movie(m).is_err() {
+                    errs.push(format!("save '{}'", m.title));
+                }
+            }
+        }
+        if let Ok(db) = open_database(&app.storage_dir) {
+            for m in &updated {
+                let _ = db.upsert_movie(m);
+            }
+        }
+        n = updated.len();
+    } else {
+        let mut updated = Vec::<TvShow>::new();
+        for s in shows.iter().filter(|s| selected_uuids.contains(&s.id)) {
+            let mut u = s.clone();
+            if let Some(y) = year {
+                u.year = Some(y);
+            }
+            if let Some(ref g) = genres {
+                u.genres = g.clone();
+            }
+            if app.bulk_watched {
+                u.watched = app.bulk_watched_value;
+            }
+            if let Some(r) = rating {
+                u.rating = Some(tmm_core::tvshow::Rating::new("user", r));
+            }
+            u.last_modified = chrono::Utc::now();
+            updated.push(u);
+        }
+        if let Ok(store) = tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir) {
+            for s in &updated {
+                if store.save_tvshow(s).is_err() {
+                    errs.push(format!("save '{}'", s.title));
+                }
+            }
+        }
+        if let Ok(db) = open_database(&app.storage_dir) {
+            for s in &updated {
+                let _ = db.upsert_tvshow(s);
+            }
+        }
+        n = updated.len();
+    }
+
+    if n == 0 {
+        return "Bulk edit: no stored entries matched the selection (in-memory samples can't be edited).".into();
+    }
+    let (nm, ns, nt) = rebuild_rows(app);
+    let mut msg = format!("Bulk edit applied to {n} entr(y/ies); library: {nm} movies, {ns} shows, {nt} sets");
+    if !errs.is_empty() {
+        msg.push_str(&format!(" — {} failed", errs.len()));
+    }
+    msg
+}
+
 // ── Map tmm-core → LAF Row ────────────────────────────────────────────
 
 /// Movie → Row (the LAF's table row).
