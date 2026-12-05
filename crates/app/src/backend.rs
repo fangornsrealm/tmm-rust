@@ -3822,6 +3822,135 @@ pub fn save_cast(
     }
 }
 
+// ── Edit files (Java MediaFileEditorPanel) ─────────────────────────────
+
+/// Load the media-file records of the selected entry (movies: the movie's
+/// files; TV shows: show-level files + episode files) into editable rows
+/// for the Edit files dialog.
+pub fn load_files(
+    category: crate::model::Category,
+    entity_uuid: &str,
+    storage_dir: &std::path::Path,
+) -> Vec<crate::model::FileEntry> {
+    let Ok(uuid) = Uuid::parse_str(entity_uuid) else {
+        return Vec::new();
+    };
+    let mut file_ids: Vec<Uuid> = Vec::new();
+    match category {
+        crate::model::Category::Movies => {
+            if let Ok(store) = tmm_storage::movie_store::MovieStore::new(storage_dir) {
+                if let Ok(Some(m)) = store.load_movie(&uuid) {
+                    file_ids = m.media_files;
+                }
+            }
+        }
+        crate::model::Category::TvShows => {
+            if let Ok(store) = tmm_storage::tvshow_store::TvShowStore::new(storage_dir) {
+                if let Ok(Some(s)) = store.load_tvshow(&uuid) {
+                    file_ids = s.media_files;
+                    for ep in &s.episodes {
+                        for fid in &ep.media_files {
+                            if !file_ids.contains(fid) {
+                                file_ids.push(*fid);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => return Vec::new(),
+    }
+    let Ok(store) = tmm_storage::media_file_store::MediaFileStore::new(storage_dir) else {
+        return Vec::new();
+    };
+    file_ids
+        .iter()
+        .filter_map(|fid| store.load_media_file(fid).ok().flatten())
+        .map(|f| crate::model::FileEntry {
+            file_id: f.id.to_string(),
+            filename: f.file_name.clone(),
+            file_type: f.file_type.clone(),
+            video_codec: f.video_codec.clone().unwrap_or_default(),
+            audio_codec: f.audio_codec.clone().unwrap_or_default(),
+            resolution: match (f.width, f.height) {
+                (Some(w), Some(h)) if w > 0 && h > 0 => format!("{w}x{h}"),
+                _ => String::new(),
+            },
+            subtitle_languages: f.subtitle_languages.join(", "),
+        })
+        .collect()
+}
+
+/// Apply the edited media-file values (Java `MediaFileEditorPanel` "Save"):
+/// video/audio codec, resolution (parsed from "WxH") and subtitle
+/// languages. Persists each changed record to the MediaFile store + DB.
+/// Returns a status message.
+pub fn save_files(
+    entries: &[crate::model::FileEntry],
+    parent_uuid: Option<&str>,
+    storage_dir: &std::path::Path,
+) -> String {
+    let Ok(store) = tmm_storage::media_file_store::MediaFileStore::new(storage_dir) else {
+        return "Save files: media-file store unavailable.".into();
+    };
+    let mut n = 0usize;
+    let mut errs = 0usize;
+    for e in entries {
+        let Ok(id) = Uuid::parse_str(&e.file_id) else {
+            continue;
+        };
+        let Ok(Some(mut f)) = store.load_media_file(&id) else {
+            errs += 1;
+            continue;
+        };
+        f.video_codec = if e.video_codec.trim().is_empty() {
+            None
+        } else {
+            Some(e.video_codec.trim().to_string())
+        };
+        f.audio_codec = if e.audio_codec.trim().is_empty() {
+            None
+        } else {
+            Some(e.audio_codec.trim().to_string())
+        };
+        match e.resolution.trim().split_once('x') {
+            Some((w, h)) => match (w.trim().parse::<u32>(), h.trim().parse::<u32>()) {
+                (Ok(w), Ok(h)) => {
+                    f.width = Some(w);
+                    f.height = Some(h);
+                }
+                _ => errs += 1,
+            },
+            None => {
+                f.width = None;
+                f.height = None;
+            }
+        }
+        f.subtitle_languages = e
+            .subtitle_languages
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        f.last_modified = chrono::Utc::now();
+        if store.save_media_file(&f).is_err() {
+            errs += 1;
+        } else if let Ok(db) = open_database(storage_dir) {
+            let parent = parent_uuid.and_then(|s| Uuid::parse_str(s).ok());
+            let _ = db.upsert_media_file(&f, parent.as_ref());
+        }
+        n += 1;
+    }
+    if n == 0 {
+        return "Save files: no media files on record.".into();
+    }
+    let mut msg = format!("Saved media-file data for {n} file(s).");
+    if errs > 0 {
+        msg.push_str(&format!(" — {errs} failed"));
+    }
+    msg
+}
+
 /// Store a hit's provider-specific id into `MediaIds`, using the dedicated
 /// field when the provider has one (tmdb/imdb/tvdb) and the generic `extra`
 /// map otherwise.

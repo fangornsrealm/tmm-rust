@@ -347,6 +347,17 @@ pub struct App {
     /// Index of the currently selected person row.
     pub cast_selected: usize,
 
+    // ── Edit files dialog (Java MediaFileEditorPanel) ─────────────────
+    pub files_open: bool,
+    /// Working copy of the entry's media-file records.
+    pub files_entries: Vec<crate::model::FileEntry>,
+    /// The entry being edited: uuid + title (Save uses the uuid as the
+    /// media-file parent id).
+    pub files_uuid: String,
+    pub files_title: String,
+    /// Index of the currently selected file row.
+    pub files_selected: usize,
+
     // ── Edit details dialog ───────────────────────────────────────────
     /// Open flag for the Edit details window (Edit → Edit details).
     pub edit_open: bool,
@@ -464,6 +475,11 @@ impl App {
             cast_add_role: String::new(),
             cast_add_type: "Actor".into(),
             cast_selected: 0,
+            files_open: false,
+            files_entries: Vec::new(),
+            files_uuid: String::new(),
+            files_title: String::new(),
+            files_selected: 0,
             bulk_open: false,
             bulk_year: false,
             bulk_language: false,
@@ -788,6 +804,37 @@ impl App {
         let dir = self.storage_dir.clone();
         self.cast_open = false;
         self.status = crate::backend::save_cast(cat, &uuid, &entries, &dir);
+        let _ = crate::backend::rebuild_rows_public(self);
+    }
+
+    /// Open the Edit files dialog (Java `MediaFileEditorPanel`) for the
+    /// selected entry: load its media-file records for editing.
+    pub fn open_files(&mut self) {
+        let Some(r) = self.selected_row().cloned() else {
+            self.status = "Edit files: nothing selected.".into();
+            return;
+        };
+        if r.category == crate::model::Category::MovieSets {
+            self.status = "Edit files applies to movies and TV shows only.".into();
+            return;
+        }
+        self.files_uuid = r.uuid.clone();
+        self.files_title = r.title.clone();
+        self.files_entries =
+            crate::backend::load_files(r.category, &r.uuid, &self.storage_dir);
+        self.files_selected = 0;
+        self.files_open = true;
+    }
+
+    /// Save the Edit files list: persist the edited media-file records to
+    /// the MediaFile store + DB, then refresh the rows so the Files tab
+    /// reflects the change.
+    pub fn save_files_dialog(&mut self) {
+        let entries = self.files_entries.clone();
+        let uuid = self.files_uuid.clone();
+        let dir = self.storage_dir.clone();
+        self.files_open = false;
+        self.status = crate::backend::save_files(&entries, Some(&uuid), &dir);
         let _ = crate::backend::rebuild_rows_public(self);
     }
 
@@ -2512,6 +2559,108 @@ fn dlg_cast(ui: &mut egui::Ui, app: &mut App) {
     }
 }
 
+// ── Edit files dialog (Java MediaFileEditorPanel) ───────────────────────
+
+/// Edit the media-file metadata (codecs, resolution, subtitles) of the
+/// selected entry. Select a row to edit its fields; "Save" persists all
+/// changes to the MediaFile store + DB.
+fn dlg_files(ui: &mut egui::Ui, app: &mut App) {
+    if !app.files_open {
+        return;
+    }
+    // Work on a local copy so the window closure can mutate the rows'
+    // editable fields freely; sync back to `app` after the frame.
+    let mut entries = app.files_entries.clone();
+    let mut do_save = false;
+
+    egui::Window::new(format!("Edit files — {}", app.files_title))
+        .min_size(egui::vec2(620.0, 0.0))
+        .resizable(true)
+        .show(ctx_of(ui), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Edit the codec, resolution and subtitle data recorded for each media file.")
+                        .size(11.0),
+                )
+                .wrap_mode(egui::TextWrapMode::Extend),
+            );
+            ui.add_space(6.0);
+
+            let selected = app.files_selected.min(entries.len().saturating_sub(1));
+
+            if entries.is_empty() {
+                ui.add(egui::Label::new(
+                    egui::RichText::new("No media files on record for this entry.").size(11.0).color(TEXT_DIM),
+                ));
+            } else {
+                // Header row
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add(egui::Label::new(egui::RichText::new("File").size(10.0).strong()));
+                    ui.add(egui::Label::new(egui::RichText::new("Type").size(10.0).strong()));
+                    ui.add(egui::Label::new(egui::RichText::new("Video codec").size(10.0).strong()));
+                    ui.add(egui::Label::new(egui::RichText::new("Audio codec").size(10.0).strong()));
+                    ui.add(egui::Label::new(egui::RichText::new("Resolution").size(10.0).strong()));
+                    ui.add(egui::Label::new(egui::RichText::new("Subtitles").size(10.0).strong()));
+                });
+                ui.add(egui::Separator::default().horizontal());
+
+                egui::ScrollArea::vertical()
+                    .id_salt("files_entries")
+                    .auto_shrink([false, false])
+                    .max_height(ui.available_height().max(300.0))
+                    .show(ui, |ui| {
+                        for (i, e) in entries.iter_mut().enumerate() {
+                            let is_sel = i == selected;
+                            let (filename, ftype) = (e.filename.clone(), e.file_type.clone());
+                            if is_sel {
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_max(
+                                        ui.cursor().min,
+                                        ui.cursor().min + egui::vec2(ui.available_width(), 24.0),
+                                    ),
+                                    2.0,
+                                    ROW_SEL,
+                                );
+                            }
+                            let row = ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.add(egui::Label::new(egui::RichText::new(filename).size(11.0).strong()).truncate());
+                                ui.add(egui::Label::new(egui::RichText::new(ftype).size(10.0).color(TEXT_DIM)));
+                                ui.add(egui::TextEdit::singleline(&mut e.video_codec).hint_text("H.264").min_size(egui::vec2(80.0, 18.0)));
+                                ui.add(egui::TextEdit::singleline(&mut e.audio_codec).hint_text("AAC").min_size(egui::vec2(80.0, 18.0)));
+                                ui.add(egui::TextEdit::singleline(&mut e.resolution).hint_text("1920x1080").min_size(egui::vec2(90.0, 18.0)));
+                                ui.add(egui::TextEdit::singleline(&mut e.subtitle_languages).hint_text("en, de").min_size(egui::vec2(90.0, 18.0)));
+                            });
+                            if row.response.clicked() {
+                                app.files_selected = i;
+                            }
+                        }
+                    });
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Cancel")).clicked() {
+                        app.files_open = false;
+                        app.status = "Edit files: cancelled.".into();
+                    }
+                    if ui.add(egui::Button::new("Save").fill(ACCENT).min_size(egui::vec2(90.0, 24.0))).clicked() {
+                        do_save = true;
+                    }
+                });
+            });
+        });
+
+    // Sync the (possibly edited) working copy back to the app before
+    // saving.
+    app.files_entries = entries;
+    if do_save {
+        app.save_files_dialog();
+    }
+}
+
 // ── Search & Identify dialog ────────────────────────────────────────────
 
 /// A single result row in the middle list of the Search dialog.
@@ -2890,6 +3039,10 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
                         app.open_cast();
                         return;
                     }
+                    "Edit files" => {
+                        app.open_files();
+                        return;
+                    }
                     "Bulk edit selected" => {
                         app.bulk_open = true;
                         return;
@@ -3115,6 +3268,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
             dlg_bulk(ui, app);
             dlg_rename_preview(ui, app);
             dlg_cast(ui, app);
+            dlg_files(ui, app);
         });
 }
 

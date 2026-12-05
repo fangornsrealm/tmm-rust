@@ -383,6 +383,27 @@ pub struct RenamePreviewDetail {
     pub deleted: Vec<String>,
 }
 
+/// One media-file record the Edit files dialog shows and lets the user
+/// edit (Java `MediaFileEditorPanel`). Mirrors the core `MediaFile` fields
+/// that are meaningful to edit: type, codecs, resolution, subtitles.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FileEntry {
+    /// Stable UUID of the core `MediaFile` — used to update the record on
+    /// save.
+    pub file_id: String,
+    /// File name (read-only — derived from the path).
+    pub filename: String,
+    /// File type label: VIDEO / NFO / POSTER / FANART / SUBTITLE / TRAILER
+    /// / AUDIO / CHARACTERART / etc.
+    pub file_type: String,
+    pub video_codec: String,
+    pub audio_codec: String,
+    /// Resolution "WxH" (e.g. "1920x1080"); empty when unknown.
+    pub resolution: String,
+    /// Subtitle languages, comma-separated (e.g. "en, de").
+    pub subtitle_languages: String,
+}
+
 /// The kind of a cast / crew entry in the Edit cast dialog. Mirrors
 /// `tmm_core`'s `PersonType` but kept as a simple string here so the UI
 /// model doesn't depend on the core crate.
