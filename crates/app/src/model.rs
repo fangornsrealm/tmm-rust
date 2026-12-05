@@ -335,6 +335,54 @@ pub struct Rating {
     pub user: bool,
 }
 
+/// One row of the rename preview table (Java `MovieRenamerPreviewDialog` /
+/// `TvShowRenamerPreviewDialog`): one entry (movie / TV show) and where its
+/// folder + files would end up.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RenamePreviewEntry {
+    /// The row id (into `App::rows`) of the entry — used to scope the
+    /// real rename to exactly the previewed rows.
+    pub row_id: u64,
+    /// The entry (movie / show) the row belongs to.
+    pub entry: String,
+    /// Old folder (where the media files currently live).
+    pub old_folder: String,
+    /// New folder after applying the rename profile.
+    pub new_folder: String,
+    /// Files unchanged by the rename (already in the right place).
+    pub unchanged_files: usize,
+    /// Files that would move / be renamed.
+    pub changed_files: usize,
+    /// True when two different entries would land on the same new folder
+    /// (Java "renamerProblems" alert).
+    pub problem: bool,
+}
+
+/// Per-file mapping shown in the details pane for the selected preview row
+/// (Java `MediaFileTypeContainer` old → new).
+#[derive(Clone, PartialEq, Debug)]
+pub struct RenamePreviewFile {
+    /// The file kind (VIDEO, POSTER, NFO, SUBTITLE, …).
+    pub kind: String,
+    /// Old absolute file path (as stored in the library).
+    pub old_path: String,
+    /// New absolute file path after applying the rename profile.
+    pub new_path: String,
+}
+
+/// One entry's full preview (details pane): the folder move, its files, and
+/// any stale files a real rename with cleanup would delete.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RenamePreviewDetail {
+    /// The entry title (movie / show).
+    pub entry: String,
+    pub old_folder: String,
+    pub new_folder: String,
+    pub files: Vec<RenamePreviewFile>,
+    /// Stale files the renamer would delete (cleanup mode, dry-run).
+    pub deleted: Vec<String>,
+}
+
 /// One result from a search/identification query (TMDB, TVDB, …). Shown in
 /// the Search & Identify dialog's middle list; the selected one gets its
 /// poster, title and overview rendered on the right.

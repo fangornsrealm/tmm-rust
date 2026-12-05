@@ -306,6 +306,29 @@ pub struct App {
     pub bulk_watched_value: bool,
     pub bulk_rating_value: String,
 
+    // ── Rename preview dialog (Job 18: Java MovieRenamePreviewAction) ──
+    /// Open flag for the "Preview rename" window.
+    pub rename_preview_open: bool,
+    /// One line of the preview table (one per movie / TV show).
+    pub rename_preview_rows: Vec<crate::model::RenamePreviewEntry>,
+    /// The real action to run when the user presses "Apply"
+    /// ("Rename video" / "Rename subs").
+    pub rename_preview_action: String,
+    /// Selected row of the preview table (drives the per-entry details pane).
+    pub rename_preview_selected: usize,
+    /// Row indices (into `rename_preview_rows`) checked by the user — the
+    /// "Rename" button applies only these.
+    pub rename_preview_checked: HashSet<usize>,
+    /// "Hide unchanged files" filter (Java `renamer.hideunchanged`).
+    pub rename_preview_hide_unchanged: bool,
+    /// Per-entry preview details (one per checked movie / TV show), in the
+    /// same order as the preview was generated: old folder, new folder,
+    /// data source.
+    pub rename_preview_details: Vec<crate::model::RenamePreviewDetail>,
+    /// Row ids (into `rows`) of the checked preview entries; the real
+    /// rename ("Preview rename" action) is scoped to exactly these.
+    pub rename_preview_scope: Option<HashSet<u64>>,
+
     // ── Edit details dialog ───────────────────────────────────────────
     /// Open flag for the Edit details window (Edit → Edit details).
     pub edit_open: bool,
@@ -405,6 +428,14 @@ impl App {
             add_title: String::new(),
             add_year: String::new(),
             del_open: false,
+            rename_preview_open: false,
+            rename_preview_rows: Vec::new(),
+            rename_preview_action: String::new(),
+            rename_preview_selected: 0,
+            rename_preview_checked: HashSet::new(),
+            rename_preview_hide_unchanged: false,
+            rename_preview_details: Vec::new(),
+            rename_preview_scope: None,
             bulk_open: false,
             bulk_year: false,
             bulk_language: false,
@@ -653,6 +684,47 @@ impl App {
         self.edit_plot = r.plot.clone();
         self.edit_year = r.year.map(|y| y.to_string()).unwrap_or_default();
         self.edit_open = true;
+    }
+
+    /// Open the Rename preview dialog (Java `MovieRenamePreviewAction` /
+    /// `TvShowRenamePreviewAction`) for the current selection — or for every
+    /// row of the active category when nothing is explicitly multi-selected.
+    ///
+    /// The preview itself is a dry-run of the real rename engine: it computes
+    /// where every file would end up *without touching disk*. Pressing
+    /// "Rename" in the dialog re-runs the engine for the selected rows with
+    /// the same profile, this time for real.
+    pub fn open_rename_preview(&mut self) {
+        if self.multi.is_empty() && self.selected_row().is_none() {
+            self.status = "Rename preview: nothing selected in this category.".into();
+            return;
+        }
+        if self.category == crate::model::Category::MovieSets {
+            self.status = "Rename preview only applies to movies and TV shows.".into();
+            return;
+        }
+        // The Java preview dialog applies the "Rename video" profile to the
+        // whole selection (subs-only has no preview variant in the original).
+        let action = "Rename video".to_string();
+        let (rows, details, entry_rows) = crate::backend::rename_preview(self, &action);
+        let n = rows.len();
+        if n == 0 {
+            self.status =
+                "Rename preview: nothing to rename (all files already match the profile, or no media files).".into();
+            return;
+        }
+        self.rename_preview_open = true;
+        self.rename_preview_rows = rows;
+        self.rename_preview_details = details;
+        self.rename_preview_selected = 0;
+        self.rename_preview_checked = (0..n).collect();
+        self.rename_preview_action = action;
+        // Scope the real rename to exactly these rows (the Java preview
+        // dialog renames only the rows the user keeps checked).
+        self.rename_preview_scope = Some(entry_rows.into_iter().collect());
+        self.status = format!(
+            "Rename preview: {n} item(s) — press Rename to apply (or Close to discard)."
+        );
     }
 
     /// Save the Edit details values: persist them to tmm-storage (when the
@@ -2020,6 +2092,210 @@ fn dlg_bulk(ui: &mut egui::Ui, app: &mut App) {
         });
 }
 
+// ── Rename preview dialog (Java MovieRenamerPreviewDialog) ──────────────
+
+/// Rename preview: a dry-run table (entry + old → new file paths) plus the
+/// list of stale files the real rename would delete. Selecting a row shows
+/// its per-file mapping; "Rename" applies the real rename for the selected
+/// rows only, "Close" discards the preview (nothing on disk was touched).
+fn dlg_rename_preview(ui: &mut egui::Ui, app: &mut App) {
+    if !app.rename_preview_open {
+        return;
+    }
+    // Clone the preview data up front so the window closure can still take
+    // `app` by `&mut` for actions (the egui closure borrows `app` for the
+    // whole frame, which would otherwise fight with the `rename_cleanup` call).
+    let rows = app.rename_preview_rows.clone();
+    let details = app.rename_preview_details.clone();
+    let selected = app.rename_preview_selected.min(rows.len().saturating_sub(1));
+
+    let mut do_rename = false;
+
+    egui::Window::new(format!("Rename preview — {}", app.category.label()))
+        .min_size(egui::vec2(820.0, 0.0))
+        .max_size(egui::vec2(1100.0, f32::INFINITY))
+        .resizable(true)
+        .show(ctx_of(ui), |ui| {
+            ui.add(egui::Label::new(
+                egui::RichText::new(
+                    "Nothing on disk has changed yet. Check the item(s) to rename and press Rename — or Close to discard the preview.",
+                )
+                .color(TEXT_DIM)
+                .size(11.0),
+            )
+            .wrap_mode(egui::TextWrapMode::Extend));
+            ui.add(egui::Checkbox::new(&mut app.rename_preview_hide_unchanged, "Hide unchanged files"));
+            let mut all_checked_box = !rows.is_empty()
+                && app.rename_preview_checked.len() == rows.len();
+            if ui
+                .add(egui::Checkbox::new(&mut all_checked_box, "Select all"))
+                .changed()
+            {
+                if all_checked_box {
+                    app.rename_preview_checked = (0..rows.len()).collect();
+                } else {
+                    app.rename_preview_checked.clear();
+                }
+            }
+            ui.add_space(6.0);
+
+            let detail = details.get(selected);
+
+            // Split layout: [entries table | per-file details]
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width().clamp(280.0, 420.0));
+                    ui.add(egui::Label::new(egui::RichText::new("Entry").strong().size(10.5)));
+                    egui::ScrollArea::vertical()
+                        .id_salt("rename_preview_rows")
+                        .auto_shrink([false, false])
+                        .max_height(ui.available_height().max(140.0))
+                        .show(ui, |ui| {
+                            for (i, r) in rows.iter().enumerate() {
+                                let is_sel = i == selected;
+                                let hidden = app.rename_preview_hide_unchanged && r.changed_files == 0;
+                                if hidden {
+                                    continue;
+                                }
+                                let mut checked = app.rename_preview_checked.contains(&i);
+                                let row_resp = ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if ui
+                                        .add_sized(
+                                            egui::vec2(14.0, 18.0),
+                                            egui::Checkbox::new(&mut checked, ""),
+                                        )
+                                        .clicked()
+                                    {
+                                        if checked {
+                                            app.rename_preview_checked.insert(i);
+                                        } else {
+                                            app.rename_preview_checked.remove(&i);
+                                        }
+                                    }
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(if r.problem { "⚠ " } else { "" }).color(if r.problem { ACCENT } else { egui::Color32::TRANSPARENT }),
+                                        ),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(r.entry.clone()).strong().size(11.5),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "{} moved, {} unchanged",
+                                                r.changed_files, r.unchanged_files
+                                            ))
+                                            .size(9.5)
+                                            .color(TEXT_DIM)
+                                            .weak(),
+                                        ),
+                                    );
+                                });
+                                let rect = row_resp.response.rect;
+                                if is_sel {
+                                    ui.painter().rect_filled(rect, 0.0, ROW_SEL);
+                                    ui.painter().vline(
+                                        rect.min.x,
+                                        egui::Rangef::new(f32::from(rect.min.y), f32::from(rect.max.y)),
+                                        egui::Stroke::new(2.0f32, ACCENT),
+                                    );
+                                }
+                                if row_resp.response.clicked() {
+                                    app.rename_preview_selected = i;
+                                }
+                            }
+                        });
+                });
+
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width().max(260.0));
+                    if let Some(d) = detail {
+                        ui.add(egui::Label::new(egui::RichText::new(d.entry.clone()).strong().size(12.5)));
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(egui::RichText::new("Old:").size(10.5).color(TEXT_DIM)));
+                            ui.add(egui::Label::new(egui::RichText::new(d.old_folder.clone()).monospace().size(10.5)).truncate());
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(egui::RichText::new("New:").size(10.5).color(TEXT_DIM)));
+                            ui.add(egui::Label::new(egui::RichText::new(d.new_folder.clone()).monospace().size(10.5)).truncate());
+                        });
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(egui::RichText::new("Files (old → new)").strong().size(10.5)));
+                        egui::ScrollArea::vertical()
+                            .id_salt("rename_preview_files")
+                            .auto_shrink([false, false])
+                            .max_height(ui.available_height().max(100.0))
+                            .show(ui, |ui| {
+                                for f in &d.files {
+                                    let changed = f.old_path != f.new_path;
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.add(egui::Label::new(egui::RichText::new(f.kind.clone()).size(9.0).color(TEXT_DIM)).truncate());
+                                        ui.add(egui::Label::new(egui::RichText::new(f.old_path.clone()).monospace().size(10.0).color(TEXT_DIM)).truncate());
+                                        ui.add(egui::Label::new(egui::RichText::new("→").color(TEXT_DIM)));
+                                        ui.add(egui::Label::new(egui::RichText::new(f.new_path.clone()).monospace().size(10.0).color(if changed { ACCENT } else { TEXT_DIM })).truncate());
+                                    });
+                                }
+                                if !d.deleted.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.add(egui::Label::new(egui::RichText::new(format!("Cleanup would delete {} stale file(s):", d.deleted.len())).size(10.0).color(TEXT_DIM)));
+                                    for x in d.deleted.iter() {
+                                        ui.add(egui::Label::new(egui::RichText::new(format!("  ✗ {x}")).monospace().size(10.0).color(TEXT_DIM)).truncate());
+                                    }
+                                }
+                            });
+                    } else {
+                        ui.add(egui::Label::new(egui::RichText::new("No entry selected.").color(TEXT_DIM).size(11.0)));
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Close")).clicked() {
+                        app.rename_preview_open = false;
+                        app.status = "Rename preview: discarded (nothing was renamed).".into();
+                    }
+                    let n_checked = app.rename_preview_checked.len();
+                    if ui
+                        .add(egui::Button::new(format!("Rename {n_checked} item(s)")).fill(ACCENT).min_size(egui::vec2(120.0, 24.0)))
+                        .clicked()
+                    {
+                        app.rename_preview_open = false;
+                        if app.rename_preview_checked.is_empty() {
+                            app.status = "Rename preview: no item(s) checked — nothing renamed.".into();
+                        } else {
+                            let keep: HashSet<u64> = app
+                                .rename_preview_checked
+                                .iter()
+                                .filter_map(|&i| rows.get(i).map(|r| r.row_id))
+                                .collect();
+                            app.rename_preview_scope = Some(keep);
+                            // The actual rename is performed after the window
+                            // closure releases its borrow on `app`.
+                            do_rename = true;
+                        }
+                    }
+                });
+            });
+        });
+
+    // Perform the real rename only after the egui window closure has
+    // released its borrow of `app` (it mutates `app` through the dialog).
+    if do_rename {
+        let action = app.rename_preview_action.clone();
+        crate::backend::rename_cleanup(app, &action);
+        app.rename_preview_scope = None;
+    }
+}
+
 // ── Search & Identify dialog ────────────────────────────────────────────
 
 /// A single result row in the middle list of the Search dialog.
@@ -2403,9 +2679,13 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
             });
         ui.add(egui::Separator::default().vertical());
         dialog_dropdown(ui, app, "rename", "Rename & cleanup",
-            &["Rename video", "Rename subs", "Merge duplicates",
-              "Selected: rename video", "Selected: rename subs", "Selected: merge dups"],
-            |app, what| crate::backend::rename_cleanup(app, what));
+            &["Preview rename", "Rename video", "Rename subs", "Merge duplicates",
+              "Selected: preview rename", "Selected: rename video",
+              "Selected: rename subs", "Selected: merge dups"],
+            |app, what| match what {
+                w if w.ends_with("preview rename") => app.open_rename_preview(),
+                other => crate::backend::rename_cleanup(app, other),
+            });
         ui.add(egui::Separator::default().vertical());
         if let Some(img) = app.icons.image("nfo", 16.0) {
             if ui.add(egui::Button::image_and_text(img, "NFO")).clicked() {
@@ -2594,6 +2874,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
             dlg_del(ui, app);
             dlg_edit(ui, app);
             dlg_bulk(ui, app);
+            dlg_rename_preview(ui, app);
         });
 }
 

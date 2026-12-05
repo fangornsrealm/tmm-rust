@@ -32,7 +32,8 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::model::{
-    Artwork, Category, CrewMember, MediaFile as LAFMediaFile, Rating as LAFRating, Row, Trailer as LATrailer,
+    Artwork, Category, CrewMember, MediaFile as LAFMediaFile, Rating as LAFRating, RenamePreviewDetail,
+    RenamePreviewEntry, RenamePreviewFile, Row, Trailer as LATrailer,
 };
 
 /// The persistable media-file entity (has a stable `id`). Distinct from the
@@ -4152,6 +4153,9 @@ pub fn rename_cleanup(app: &mut crate::app::App, what: &str) {
         }
         other => (other.to_string(), false),
     };
+    // "Preview rename" is a dry-run — it is handled by `rename_preview`,
+    // which reuses this function's movie/show collection logic.
+    let preview_mode = action == "Preview rename";
     if action == "Merge duplicates" || action == "Merge dups" {
         // Job 17: merge duplicate movies / TV shows (Java
         // `MovieList.searchDuplicates` flags + `Movie.merge(Movie other)`).
@@ -4266,7 +4270,11 @@ pub fn rename_cleanup(app: &mut crate::app::App, what: &str) {
     // 2) load the library.
     let (movies, shows, _sets, files) = load_from_db(&app.storage_dir);
     // 3) pick the rows to act on.
-    let selected: std::collections::HashSet<u64> = if scoped && !app.multi.is_empty() {
+    let selected: std::collections::HashSet<u64> = if let Some(scope) = &app.rename_preview_scope {
+        // The rename-preview dialog re-runs this function for exactly the
+        // rows the user kept checked.
+        scope.clone()
+    } else if scoped && !app.multi.is_empty() {
         app.multi.clone()
     } else {
         // All rows of the current category.
@@ -4276,205 +4284,38 @@ pub fn rename_cleanup(app: &mut crate::app::App, what: &str) {
             .map(|r| r.id)
             .collect()
     };
-    // Map row id → uuid for the rows we care about.
-    let row_by_id: std::collections::HashMap<u64, &crate::model::Row> =
-        app.rows.iter().map(|r| (r.id, r)).collect();
+    // Map row id → (uuid, category) for the rows we care about. Cloned up
+    // front (owned values) so the later `&mut app` calls don't fight with a
+    // live borrow of `app.rows`.
+    let row_meta: std::collections::HashMap<u64, (String, crate::model::Category)> = app
+        .rows
+        .iter()
+        .map(|r| (r.id, (r.uuid.clone(), r.category)))
+        .collect();
 
-    let mut n_done = 0usize;
-    let mut n_errs = 0usize;
-    let mut n_deleted = 0usize;
-    let mut errors: Vec<String> = Vec::new();
-
-    let changed_movies: Vec<Movie> = if app.category == crate::model::Category::Movies {
-        // movies: pick rows from `selected`, run the rename engine.
-        let movies_to_rename: Vec<(Movie, Vec<CoreMediaFile>)> = selected
-            .iter()
-            .filter_map(|rid| {
-                let row = row_by_id.get(rid)?;
-                if row.category != crate::model::Category::Movies {
-                    return None;
-                }
-                let Ok(uuid) = Uuid::parse_str(&row.uuid) else {
-                    return None;
-                };
-                let movie = movies.iter().find(|m| m.id == uuid)?;
-                let files: Vec<CoreMediaFile> = movie
-                    .media_files
-                    .iter()
-                    .filter_map(|fid| files.get(fid).cloned())
-                    .collect();
-                if files.is_empty() {
-                    return None;
-                }
-                Some((movie.clone(), files))
-            })
-            .collect();
-
-        let profile = if action == "Rename subs" {
-            tmm_core::movie::renamer::MovieRenamerProfile::subtitles_profile()
+    let (mut n_done, mut n_errs, mut n_deleted, mut errors, changed_movies) =
+        if app.category == crate::model::Category::Movies {
+            let (movies, (nd, ne, ndel, errs)) =
+                run_movie_renames(app, &selected, &row_meta, &movies, &files, &action, preview_mode);
+            (nd, ne, ndel, errs, movies)
         } else {
-            let mut p = tmm_core::movie::renamer::MovieRenamerProfile::default_profile();
-            p.cleanup_unwanted = true;
-            p
+            (0usize, 0usize, 0usize, Vec::<String>::new(), Vec::<Movie>::new())
         };
-        let root_hint: Option<std::path::PathBuf> = if app.opt_folder.trim().is_empty() {
-            None
+    let (nd2, ne2, ndel2, errs2, changed_shows) =
+        if app.category == crate::model::Category::TvShows {
+            let (shows, (nd, ne, ndel, errs)) =
+                run_tvshow_renames(app, &selected, &row_meta, &shows, &files, &action, preview_mode);
+            (nd, ne, ndel, errs, shows)
         } else {
-            Some(std::path::PathBuf::from(app.opt_folder.trim()))
+            (0usize, 0usize, 0usize, Vec::<String>::new(), Vec::<TvShow>::new())
         };
-
-        let mut out = Vec::new();
-        for (movie, files) in movies_to_rename.into_iter() {
-            let movie_folder = files
-                .iter()
-                .find(|f| f.file_type.eq_ignore_ascii_case("VIDEO"))
-                .map(|f| {
-                    f.file_path
-                        .parent()
-                        .map(|p| p.to_path_buf())
-                        .unwrap_or_else(std::path::PathBuf::new)
-                })
-                .unwrap_or_default();
-            let input = tmm_core::movie::renamer::MovieRenameInput {
-                movie: &movie,
-                movie_folder,
-                data_source_root: root_hint.clone(),
-                files,
-                profile: profile.clone(),
-            };
-            match tmm_core::movie::renamer::rename_movie(&input) {
-                Ok(res) => {
-                    // Persist the updated MediaFile records.
-                    for f in &res.files {
-                        if let Ok(store) =
-                            tmm_storage::media_file_store::MediaFileStore::new(&app.storage_dir)
-                        {
-                            let _ = store.save_media_file(f);
-                        }
-                    }
-                    // Also update the movie's paths so the UI shows the new location.
-                    let mut m = movie.clone();
-                    if let Some(video) = res.files.iter().find(|f| {
-                        f.file_type.eq_ignore_ascii_case("VIDEO")
-                    }) {
-                        m.file_path = Some(video.file_path.clone());
-                    }
-                    if let Some(nfo) = res.files.iter().find(|f| {
-                        f.file_type.eq_ignore_ascii_case("NFO")
-                    }) {
-                        m.nfo_path = Some(nfo.file_path.clone());
-                    }
-                    m.touch();
-                    let _ = tmm_storage::movie_store::MovieStore::new(&app.storage_dir)
-                        .and_then(|s| s.save_movie(&m));
-                    if let Ok(db) = open_database(&app.storage_dir) {
-                        let _ = db.upsert_movie(&m);
-                    }
-                    out.push(m);
-                    n_done += 1;
-                    n_deleted += res.deleted_paths.len();
-                }
-                Err(e) => {
-                    n_errs += 1;
-                    errors.push(format!("{}: {e}", movie.title));
-                }
-            }
-        }
-        out
-    } else {
-        Vec::new()
-    };
-
-    let changed_shows: Vec<TvShow> = if app.category == crate::model::Category::TvShows {
-        let shows_to_rename: Vec<(TvShow, Vec<CoreMediaFile>)> = selected
-            .iter()
-            .filter_map(|rid| {
-                let row = row_by_id.get(rid)?;
-                if row.category != crate::model::Category::TvShows {
-                    return None;
-                }
-                let Ok(uuid) = Uuid::parse_str(&row.uuid) else {
-                    return None;
-                };
-                let show = shows.iter().find(|s| s.id == uuid)?;
-                let mut show_files: Vec<CoreMediaFile> = show
-                    .media_files
-                    .iter()
-                    .filter_map(|fid| files.get(fid).cloned())
-                    .collect();
-                for ep in &show.episodes {
-                    for fid in &ep.media_files {
-                        if let Some(f) = files.get(fid) {
-                            if !show_files.iter().any(|x| x.id == f.id) {
-                                show_files.push(f.clone());
-                            }
-                        }
-                    }
-                }
-                if show_files.is_empty() {
-                    return None;
-                }
-                Some((show.clone(), show_files))
-            })
-            .collect();
-
-        let profile = if action == "Rename subs" {
-            tmm_core::tvshow::renamer::TvShowRenamerProfile::subtitles_profile()
-        } else {
-            let mut p = tmm_core::tvshow::renamer::TvShowRenamerProfile::default_profile();
-            p.cleanup_unwanted = true;
-            p
-        };
-        let root: std::path::PathBuf = if app.opt_tv_folders.is_empty()
-            || app.opt_tv_folders.iter().all(|s| s.trim().is_empty())
-        {
-            app.storage_dir.clone()
-        } else {
-            std::path::PathBuf::from(app.opt_tv_folders[0].trim())
-        };
-
-        let mut out = Vec::new();
-        for (show, files) in shows_to_rename.into_iter() {
-            let input = tmm_core::tvshow::renamer::TvShowRenameInput {
-                show: &show,
-                files,
-                data_source_root: root.clone(),
-                profile: profile.clone(),
-            };
-            match tmm_core::tvshow::renamer::rename_tvshow(&input) {
-                Ok(res) => {
-                    for f in &res.files {
-                        if let Ok(store) =
-                            tmm_storage::media_file_store::MediaFileStore::new(&app.storage_dir)
-                        {
-                            let _ = store.save_media_file(f);
-                        }
-                    }
-                    let mut s = show.clone();
-                    s.file_path = Some(res.show_folder.clone());
-                    s.last_modified = chrono::Utc::now();
-                    let _ = tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir)
-                        .and_then(|st| st.save_tvshow(&s));
-                    if let Ok(db) = open_database(&app.storage_dir) {
-                        let _ = db.upsert_tvshow(&s);
-                    }
-                    out.push(s);
-                    n_done += 1;
-                    n_deleted += res.deleted_paths.len();
-                }
-                Err(e) => {
-                    n_errs += 1;
-                    errors.push(format!("{}: {e}", show.title));
-                }
-            }
-        }
-        out
-    } else {
-        Vec::new()
-    };
-
-    // 4) persist + refresh the UI.
-    if !changed_movies.is_empty() || !changed_shows.is_empty() {
+    n_done += nd2;
+    n_errs += ne2;
+    n_deleted += ndel2;
+    errors.extend(errs2);
+    // 4) persist + refresh the UI (never in preview/dry-run mode — the
+    //    changed paths have not been applied on disk yet).
+    if !preview_mode && (!changed_movies.is_empty() || !changed_shows.is_empty()) {
         let scope = if !changed_movies.is_empty() && !changed_shows.is_empty() {
             DbSyncScope::All
         } else if !changed_movies.is_empty() {
@@ -4493,9 +4334,13 @@ pub fn rename_cleanup(app: &mut crate::app::App, what: &str) {
         rebuild_rows(app);
     }
 
-    let mut msg = format!("{action}: {n_done} item(s) renamed");
+    let mut msg = if preview_mode {
+        format!("Rename preview: {n_done} item(s) checked, nothing was changed on disk")
+    } else {
+        format!("{action}: {n_done} item(s) renamed")
+    };
     if n_deleted > 0 {
-        msg.push_str(&format!(", {n_deleted} stale file(s) deleted"));
+        msg.push_str(&format!(", {n_deleted} stale file(s) {}", if preview_mode { "would be deleted" } else { "deleted" }));
     }
     if n_errs > 0 {
         msg.push_str(&format!(", {n_errs} failed"));
@@ -4504,6 +4349,464 @@ pub fn rename_cleanup(app: &mut crate::app::App, what: &str) {
         }
     }
     app.status = msg;
+}
+
+/// Dry-run rename preview (Java `MovieRenamerPreviewDialog` /
+/// `TvShowRenamerPreviewDialog`).
+///
+/// Runs the real rename engine in `dry_run` mode for the currently selected
+/// rows (or all rows of the active category) and returns:
+///   * one `RenamePreviewEntry` per entry (title, changed/unchanged counts)
+///   * one `RenamePreviewDetail` per entry (old/new folder, per-file mapping,
+///     stale files that a real rename would delete)
+///   * the list of row-ids, in the same order, to scope the real "Apply" to
+///     exactly these entries.
+pub fn rename_preview(
+    app: &crate::app::App,
+    _action: &str,
+) -> (
+    Vec<RenamePreviewEntry>,
+    Vec<RenamePreviewDetail>,
+    Vec<u64>,
+) {
+    let (movies, shows, _sets, files) = load_from_db(&app.storage_dir);
+
+    // Pick rows: multi-selection, single selection, or all rows of the
+    // current category.
+    let selected: std::collections::HashSet<u64> = if !app.multi.is_empty() {
+        app.multi.clone()
+    } else if let Some(row) = app.selected_row() {
+        std::collections::HashSet::from([row.id])
+    } else {
+        app.rows
+            .iter()
+            .filter(|r| r.category == app.category)
+            .map(|r| r.id)
+            .collect()
+    };
+
+    let row_meta: std::collections::HashMap<u64, (String, crate::model::Category)> = app
+        .rows
+        .iter()
+        .map(|r| (r.id, (r.uuid.clone(), r.category)))
+        .collect();
+
+    let mut rows: Vec<RenamePreviewEntry> = Vec::new();
+    let mut details: Vec<RenamePreviewDetail> = Vec::new();
+    let mut entry_ids: Vec<u64> = Vec::new();
+
+    for &rid in &selected {
+        let Some((uuid_str, cat)) = row_meta.get(&rid) else { continue };
+
+        if *cat == crate::model::Category::Movies {
+            let Ok(uuid) = Uuid::parse_str(uuid_str) else { continue };
+            let Some(movie) = movies.iter().find(|m| m.id == uuid) else { continue };
+            let mfiles: Vec<CoreMediaFile> = movie
+                .media_files
+                .iter()
+                .filter_map(|fid| files.get(fid).cloned())
+                .collect();
+            if mfiles.is_empty() { continue; }
+
+            let movie_folder = mfiles
+                .iter()
+                .find(|f| f.file_type.eq_ignore_ascii_case("VIDEO"))
+                .and_then(|f| f.file_path.parent().map(|p| p.to_path_buf()))
+                .unwrap_or_default();
+
+            let mut profile = tmm_core::movie::renamer::MovieRenamerProfile::default_profile();
+            profile.cleanup_unwanted = true;
+            profile.dry_run = true;
+
+            let root_hint = if app.opt_folder.trim().is_empty() {
+                None
+            } else {
+                Some(std::path::PathBuf::from(app.opt_folder.trim()))
+            };
+
+            let input = tmm_core::movie::renamer::MovieRenameInput {
+                movie,
+                movie_folder: movie_folder.clone(),
+                data_source_root: root_hint,
+                files: mfiles.clone(),
+                profile,
+            };
+
+            let Ok(res) = tmm_core::movie::renamer::rename_movie(&input) else { continue };
+
+            let old_folder = movie_folder.display().to_string();
+            let new_folder = res.new_folder.display().to_string();
+            let mut file_list: Vec<RenamePreviewFile> = Vec::new();
+            let mut changed = 0usize;
+            for f in &res.files {
+                let old = mfiles.iter().find(|of| of.id == f.id);
+                let old_path = old
+                    .map(|of| of.file_path.display().to_string())
+                    .unwrap_or_else(|| f.file_path.display().to_string());
+                let new_path = f.file_path.display().to_string();
+                if old_path != new_path { changed += 1; }
+                file_list.push(RenamePreviewFile {
+                    kind: f.file_type.clone(),
+                    old_path,
+                    new_path,
+                });
+            }
+            let unchanged = res.files.len().saturating_sub(changed);
+
+            rows.push(RenamePreviewEntry {
+                row_id: rid,
+                entry: movie.title.clone(),
+                old_folder: old_folder.clone(),
+                new_folder: new_folder.clone(),
+                changed_files: changed,
+                unchanged_files: unchanged,
+                problem: false,
+            });
+            details.push(RenamePreviewDetail {
+                entry: movie.title.clone(),
+                old_folder,
+                new_folder,
+                files: file_list,
+                deleted: res.deleted_paths.iter().map(|p| p.display().to_string()).collect(),
+            });
+            entry_ids.push(rid);
+
+        } else if *cat == crate::model::Category::TvShows {
+            let Ok(uuid) = Uuid::parse_str(uuid_str) else { continue };
+            let Some(show) = shows.iter().find(|s| s.id == uuid) else { continue };
+
+            let mut show_files: Vec<CoreMediaFile> = show
+                .media_files
+                .iter()
+                .filter_map(|fid| files.get(fid).cloned())
+                .collect();
+            for ep in &show.episodes {
+                for fid in &ep.media_files {
+                    if let Some(f) = files.get(fid) {
+                        if !show_files.iter().any(|x| x.id == f.id) {
+                            show_files.push(f.clone());
+                        }
+                    }
+                }
+            }
+            if show_files.is_empty() { continue; }
+
+            let mut profile = tmm_core::tvshow::renamer::TvShowRenamerProfile::default_profile();
+            profile.cleanup_unwanted = true;
+            profile.dry_run = true;
+
+            let root = if app.opt_tv_folders.is_empty()
+                || app.opt_tv_folders.iter().all(|s| s.trim().is_empty())
+            {
+                app.storage_dir.clone()
+            } else {
+                std::path::PathBuf::from(app.opt_tv_folders[0].trim())
+            };
+
+            let input = tmm_core::tvshow::renamer::TvShowRenameInput {
+                show,
+                files: show_files.clone(),
+                data_source_root: root,
+                profile,
+            };
+
+            let Ok(res) = tmm_core::tvshow::renamer::rename_tvshow(&input) else { continue };
+
+            let old_folder = show_files
+                .iter()
+                .find(|f| f.file_type.eq_ignore_ascii_case("VIDEO"))
+                .and_then(|f| f.file_path.parent().map(|p| p.display().to_string()))
+                .unwrap_or_default();
+            let new_folder = res.show_folder.display().to_string();
+
+            let mut file_list: Vec<RenamePreviewFile> = Vec::new();
+            let mut changed = 0usize;
+            for f in &res.files {
+                let old = show_files.iter().find(|of| of.id == f.id);
+                let old_path = old
+                    .map(|of| of.file_path.display().to_string())
+                    .unwrap_or_else(|| f.file_path.display().to_string());
+                let new_path = f.file_path.display().to_string();
+                if old_path != new_path { changed += 1; }
+                file_list.push(RenamePreviewFile {
+                    kind: f.file_type.clone(),
+                    old_path,
+                    new_path,
+                });
+            }
+            let unchanged = res.files.len().saturating_sub(changed);
+
+            rows.push(RenamePreviewEntry {
+                row_id: rid,
+                entry: show.title.clone(),
+                old_folder: old_folder.clone(),
+                new_folder: new_folder.clone(),
+                changed_files: changed,
+                unchanged_files: unchanged,
+                problem: false,
+            });
+            details.push(RenamePreviewDetail {
+                entry: show.title.clone(),
+                old_folder,
+                new_folder,
+                files: file_list,
+                deleted: res.deleted_paths.iter().map(|p| p.display().to_string()).collect(),
+            });
+            entry_ids.push(rid);
+        }
+    }
+
+    // Java `MovieRenamerPreviewDialog` worker: flag every pair of entries
+    // that would end up in the *same* new folder (a rename "problem" — the
+    // real rename would mix two different titles in one directory).
+    {
+        let mut first_by_folder: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut count_by_folder: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (i, r) in rows.iter().enumerate() {
+            first_by_folder.entry(r.new_folder.clone()).or_insert(i);
+            *count_by_folder.entry(r.new_folder.clone()).or_insert(0) += 1;
+        }
+        let n = rows.len();
+        for i in 0..n {
+            if count_by_folder.get(&rows[i].new_folder) == Some(&1) {
+                continue;
+            }
+            rows[i].problem = true;
+        }
+    }
+
+    // Sort alphabetically (Java uses MovieComparator / TvShowComparator).
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| rows[a].entry.cmp(&rows[b].entry));
+    (
+        order.iter().map(|&i| rows[i].clone()).collect(),
+        order.iter().map(|&i| details[i].clone()).collect(),
+        order.iter().map(|&i| entry_ids[i]).collect(),
+    )
+}
+
+/// Movie rename pass shared by the direct toolbar action and the
+/// rename-preview "Apply". `preview = true` runs the renamer in dry-run mode
+/// (Java `MovieRenamePreviewAction`): nothing on disk is touched.
+fn run_movie_renames(
+    app: &mut crate::app::App,
+    selected: &std::collections::HashSet<u64>,
+    row_meta: &std::collections::HashMap<u64, (String, crate::model::Category)>,
+    movies: &Vec<Movie>,
+    files: &HashMap<Uuid, CoreMediaFile>,
+    action: &str,
+    preview: bool,
+) -> (Vec<Movie>, (usize, usize, usize, Vec<String>)) {
+    let mut n_done = 0usize;
+    let mut n_errs = 0usize;
+    let mut n_deleted = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+    // movies: pick rows from `selected`, run the rename engine.
+    let movies_to_rename: Vec<(Movie, Vec<CoreMediaFile>)> = selected
+        .iter()
+        .filter_map(|rid| {
+            let (uuid_str, category) = row_meta.get(rid)?;
+            if *category != crate::model::Category::Movies {
+                return None;
+            }
+            let Ok(uuid) = Uuid::parse_str(uuid_str) else {
+                return None;
+            };
+            let movie = movies.iter().find(|m| m.id == uuid)?;
+            let files: Vec<CoreMediaFile> = movie
+                .media_files
+                .iter()
+                .filter_map(|fid| files.get(fid).cloned())
+                .collect();
+            if files.is_empty() {
+                return None;
+            }
+            Some((movie.clone(), files))
+        })
+        .collect();
+
+    let mut profile = if action == "Rename subs" {
+        tmm_core::movie::renamer::MovieRenamerProfile::subtitles_profile()
+    } else {
+        let mut p = tmm_core::movie::renamer::MovieRenamerProfile::default_profile();
+        p.cleanup_unwanted = true;
+        p
+    };
+    if preview {
+        profile.dry_run = true;
+    }
+    let root_hint: Option<std::path::PathBuf> = if app.opt_folder.trim().is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(app.opt_folder.trim()))
+    };
+
+    let mut out = Vec::new();
+    for (movie, files) in movies_to_rename.into_iter() {
+        let movie_folder = files
+            .iter()
+            .find(|f| f.file_type.eq_ignore_ascii_case("VIDEO"))
+            .map(|f| {
+                f.file_path
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(std::path::PathBuf::new)
+            })
+            .unwrap_or_default();
+        let input = tmm_core::movie::renamer::MovieRenameInput {
+            movie: &movie,
+            movie_folder,
+            data_source_root: root_hint.clone(),
+            files,
+            profile: profile.clone(),
+        };
+        match tmm_core::movie::renamer::rename_movie(&input) {
+            Ok(res) => {
+                // Also update the movie's paths so the UI shows the new location.
+                let mut m = movie.clone();
+                if let Some(video) = res.files.iter().find(|f| {
+                    f.file_type.eq_ignore_ascii_case("VIDEO")
+                }) {
+                    m.file_path = Some(video.file_path.clone());
+                }
+                if let Some(nfo) = res.files.iter().find(|f| {
+                    f.file_type.eq_ignore_ascii_case("NFO")
+                }) {
+                    m.nfo_path = Some(nfo.file_path.clone());
+                }
+                if !preview {
+                    // Persist the updated MediaFile records + the movie.
+                    for f in &res.files {
+                        if let Ok(store) =
+                            tmm_storage::media_file_store::MediaFileStore::new(&app.storage_dir)
+                        {
+                            let _ = store.save_media_file(f);
+                        }
+                    }
+                    m.touch();
+                    let _ = tmm_storage::movie_store::MovieStore::new(&app.storage_dir)
+                        .and_then(|s| s.save_movie(&m));
+                    if let Ok(db) = open_database(&app.storage_dir) {
+                        let _ = db.upsert_movie(&m);
+                    }
+                }
+                out.push(m);
+                n_done += 1;
+                n_deleted += res.deleted_paths.len();
+            }
+            Err(e) => {
+                n_errs += 1;
+                errors.push(format!("{}: {e}", movie.title));
+            }
+        }
+    }
+    (out, (n_done, n_errs, n_deleted, errors))
+}
+
+/// TV-show rename pass (same semantics as [`run_movie_renames`]).
+fn run_tvshow_renames(
+    app: &mut crate::app::App,
+    selected: &std::collections::HashSet<u64>,
+    row_meta: &std::collections::HashMap<u64, (String, crate::model::Category)>,
+    shows: &Vec<TvShow>,
+    files: &HashMap<Uuid, CoreMediaFile>,
+    action: &str,
+    preview: bool,
+) -> (Vec<TvShow>, (usize, usize, usize, Vec<String>)) {
+    let mut n_done = 0usize;
+    let mut n_errs = 0usize;
+    let mut n_deleted = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+    let shows_to_rename: Vec<(TvShow, Vec<CoreMediaFile>)> = selected
+        .iter()
+        .filter_map(|rid| {
+            let (uuid_str, category) = row_meta.get(rid)?;
+            if *category != crate::model::Category::TvShows {
+                return None;
+            }
+            let Ok(uuid) = Uuid::parse_str(uuid_str) else {
+                return None;
+            };
+            let show = shows.iter().find(|s| s.id == uuid)?;
+            let mut show_files: Vec<CoreMediaFile> = show
+                .media_files
+                .iter()
+                .filter_map(|fid| files.get(fid).cloned())
+                .collect();
+            for ep in &show.episodes {
+                for fid in &ep.media_files {
+                    if let Some(f) = files.get(fid) {
+                        if !show_files.iter().any(|x| x.id == f.id) {
+                            show_files.push(f.clone());
+                        }
+                    }
+                }
+            }
+            if show_files.is_empty() {
+                return None;
+            }
+            Some((show.clone(), show_files))
+        })
+        .collect();
+
+    let mut profile = if action == "Rename subs" {
+        tmm_core::tvshow::renamer::TvShowRenamerProfile::subtitles_profile()
+    } else {
+        let mut p = tmm_core::tvshow::renamer::TvShowRenamerProfile::default_profile();
+        p.cleanup_unwanted = true;
+        p
+    };
+    if preview {
+        profile.dry_run = true;
+    }
+    let root: std::path::PathBuf = if app.opt_tv_folders.is_empty()
+        || app.opt_tv_folders.iter().all(|s| s.trim().is_empty())
+    {
+        app.storage_dir.clone()
+    } else {
+        std::path::PathBuf::from(app.opt_tv_folders[0].trim())
+    };
+
+    let mut out = Vec::new();
+    for (show, files) in shows_to_rename.into_iter() {
+        let input = tmm_core::tvshow::renamer::TvShowRenameInput {
+            show: &show,
+            files,
+            data_source_root: root.clone(),
+            profile: profile.clone(),
+        };
+        match tmm_core::tvshow::renamer::rename_tvshow(&input) {
+            Ok(res) => {
+                let mut s = show.clone();
+                s.file_path = Some(res.show_folder.clone());
+                if !preview {
+                    for f in &res.files {
+                        if let Ok(store) =
+                            tmm_storage::media_file_store::MediaFileStore::new(&app.storage_dir)
+                        {
+                            let _ = store.save_media_file(f);
+                        }
+                    }
+                    s.last_modified = chrono::Utc::now();
+                    let _ = tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir)
+                        .and_then(|st| st.save_tvshow(&s));
+                    if let Ok(db) = open_database(&app.storage_dir) {
+                        let _ = db.upsert_tvshow(&s);
+                    }
+                }
+                out.push(s);
+                n_done += 1;
+                n_deleted += res.deleted_paths.len();
+            }
+            Err(e) => {
+                n_errs += 1;
+                errors.push(format!("{}: {e}", show.title));
+            }
+        }
+    }
+    (out, (n_done, n_errs, n_deleted, errors))
 }
 
 #[cfg(test)]

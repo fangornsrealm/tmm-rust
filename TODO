@@ -23,6 +23,18 @@ Job 17. [DONE] Implement all the things that are just stubs at the moment. Also 
     Cast panel and files in the Files panel).
 
 Job 18. Review the Original JAVA code and implement missing features in order of importance.
+  Done (each committed as its own feature):
+  - Lock / Unlock / Reset new flag (Java MovieLockAction / MovieUnlockAction)
+  - Play selected + Open folder (Java MoviePlayAction / MovieOpenFolderAction)
+  - Write NFO files (Java MovieWriteNfoAction / TvShowWriteNfoAction, movie +
+    TV show + episode NFOs, set NFOs)
+  - Bulk edit dialog for movies + TV shows (Java MovieBulkEditDialog)
+  - TV: scrape missing episodes + remove missing episodes (Java TvShowScrapeEpisodesAction)
+  - Rename preview dialog (Java MovieRenamePreviewDialog / TvShowRenamerPreviewDialog):
+    dry-run of the renamer engine (`dry_run` profile on both renamers), old → new
+    folder/file table with per-file mapping, "stale files would be deleted" report,
+    "hide unchanged" filter, duplicate-destination warnings; "Rename" applies the
+    real rename for only the checked rows.
 
 Environment="OLLAMA_HOST=0.0.0.0:11434"
 Environment="OLLAMA_VULKAN=1"
