@@ -1844,7 +1844,8 @@ fn dlg_options(ui: &mut egui::Ui, app: &mut App) {
     egui::Window::new("Options")
         .min_size(egui::vec2(440.0, 0.0))
         .collapsible(false)
-        .resizable(false)
+        .resizable(true)
+        .default_pos(egui::pos2(200.0, 120.0))
         .show(ctx_of(ui), |ui| {
             ui.add(egui::Label::new(egui::RichText::new("General").strong().size(13.0)));
             ui.add_space(4.0);
@@ -2029,7 +2030,8 @@ fn dlg_add(ui: &mut egui::Ui, app: &mut App) {
     egui::Window::new(format!("Add {} entry", app.category.label()))
         .min_size(egui::vec2(320.0, 0.0))
         .collapsible(false)
-        .resizable(false)
+        .resizable(true)
+        .default_pos(egui::pos2(300.0, 160.0))
         .show(ctx_of(ui), |ui| {
             ui.horizontal(|ui| {
                 ui.add_sized(egui::vec2(70.0, 16.0), egui::Label::new(egui::RichText::new("Title:").color(TEXT_DIM)));
@@ -2066,7 +2068,8 @@ fn dlg_del(ui: &mut egui::Ui, app: &mut App) {
     egui::Window::new("Remove entry")
         .min_size(egui::vec2(300.0, 0.0))
         .collapsible(false)
-        .resizable(false)
+        .resizable(true)
+        .default_pos(egui::pos2(340.0, 200.0))
         .show(ctx_of(ui), |ui| {
             let sel = app.selected_row().map(|r| r.title.clone()).unwrap_or_else(|| "<no selection>".to_string());
             ui.add(egui::Label::new(
@@ -3329,18 +3332,22 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
         .frame(egui::Frame::NONE.fill(BG))
         .show(ui, |ui| {
             list_pane(ui, app);
-
-            dlg_options(ui, app);
-            dlg_search(ui, app);
-            dlg_add(ui, app);
-            dlg_del(ui, app);
-            dlg_edit(ui, app);
-            dlg_bulk(ui, app);
-            dlg_rename_preview(ui, app);
-            dlg_cast(ui, app);
-            dlg_files(ui, app);
-            context_menu(ui, app);
         });
+
+    // ── floating dialogs (Job 24: independent draggable/resizable windows) ──
+    // These are `egui::Window` layers at the top of the view, so they float
+    // independently of the main window's panes, can be dragged anywhere in
+    // the viewport, resized, and their position/size is remembered by egui.
+    dlg_options(ui, app);
+    dlg_search(ui, app);
+    dlg_add(ui, app);
+    dlg_del(ui, app);
+    dlg_edit(ui, app);
+    dlg_bulk(ui, app);
+    dlg_rename_preview(ui, app);
+    dlg_cast(ui, app);
+    dlg_files(ui, app);
+    context_menu(ui, app);
 }
 
 /// The vertical category selector (Movies / TV shows / Movie sets), icons

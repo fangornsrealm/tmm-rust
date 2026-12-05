@@ -19,7 +19,18 @@ Job 22 If movies and TvShows are stored in the same directory it is all inserted
 
 Job 23 The search window does find results, but the list panel does not show anything but the header and a random field marked in blue. Adn the details panel shows an image that is much too small and the rest of the information unformatted in a single line of text besides it.
 
-Job 24 Can we make child windows (search, edit, ...) floating, independent of the main window in size and position? Currently they can only be displayed on the same space as the main window.
+Job 24. [PARTIAL] Can we make child windows (search, edit, ...) floating, independent of the main window in size and position? Currently they can only be displayed on the same space as the main window.
+  - Done: every child window (Options, Add, Remove, Edit, Bulk, Rename preview,
+    Edit cast, Edit files, Search & Identify) is now a consistent, independent
+    floating egui::Window — freely draggable, RESIZABLE (Options/Add/Remove were
+    previously fixed-size), with a sensible default position and its
+    position+size remembered by egui across sessions. They float over the main
+    window's panes and are not bound to the pane layout anymore.
+  - Limitation (documented): "independent of the main window" beyond its bounds
+    would require separate native OS windows. This fork of egui/eframe is
+    single-viewport and does not expose a create-viewport API, and the craft
+    ui-shell pattern that does this is built on its own wgpu window stack. That
+    is a large, risky rewrite; the controlled step above is what fits here.
 
 Job 25 Can we make the parts of the main window reactive to changes in size? Can we lookup how to improve the UI experience or even use parts of https://github.com/storytold/craft-libs.git as a dependency?
 
