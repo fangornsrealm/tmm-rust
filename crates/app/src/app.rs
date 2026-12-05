@@ -3183,22 +3183,6 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
 
 // ── root ui ────────────────────────────────────────────────────────────
 
-/// egui 0.38 dropped `Ui::allocate_ui_at_rect`; recreate a child [`Ui`]
-/// pinned to `rect` (top-left origin, top-down layout) and run `add` in it.
-fn ui_with_rect<R>(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    let child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    let mut child = child;
-    add(&mut child)
-}
-
 pub fn ui(ui: &mut egui::Ui, app: &mut App) {
     // ── top bar: logo + toolbar (icon buttons) ───────────────────────
     // Job 19: the toolbar is a tall panel (58px) with 36px icons and the
@@ -3317,22 +3301,34 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
             });
         });
 
-    // ── CENTER: three columns — [ vertical selector | list | detail ] ─
-    egui::CentralPanel::no_frame()
+    // ── CENTER: three columns — [ category | list | detail ] ───────────
+    // Job 25: the left (category) and right (detail) columns are resizable
+    // SidePanels — drag the separator between them and the middle to resize,
+    // and egui remembers the sizes and reflows them when the window resizes.
+    // The media list in the middle fills whatever width is left, so all three
+    // columns react to the window size. This is the same "reactive shell"
+    // pattern craft-libs uses for its multi-pane layout.
+    egui::Panel::left("category_strip")
+        .resizable(true)
+        .default_size(80.0)
+        .min_size(56.0)
+        .max_size(200.0)
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| category_strip(ui, app));
+
+    egui::Panel::right("detail_pane")
+        .resizable(true)
+        .default_size(420.0)
+        .min_size(280.0)
+        .max_size(900.0)
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| right_pane(ui, app));
+
+    // Middle: the media list. Fills the remaining width between the two.
+    egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(BG))
         .show(ui, |ui| {
-            let panel = ui.max_rect();
-            let strip_w = 80.0_f32;
-            let detail_w = (panel.width() * 0.42).clamp(300.0, 560.0);
-            let list_w = (panel.width() - strip_w - detail_w).max(120.0);
-
-            let r_strip  = egui::Rect::from_min_max(panel.min, egui::pos2(panel.min.x + strip_w, panel.max.y));
-            let r_list   = egui::Rect::from_min_max(egui::pos2(panel.min.x + strip_w, panel.min.y), egui::pos2(panel.min.x + strip_w + list_w, panel.max.y));
-            let r_detail = egui::Rect::from_min_max(egui::pos2(panel.min.x + strip_w + list_w, panel.min.y), panel.max);
-
-            ui_with_rect(ui, r_strip,  |ui| category_strip(ui, app));
-            ui_with_rect(ui, r_list,   |ui| list_pane(ui, app));
-            ui_with_rect(ui, r_detail, |ui| right_pane(ui, app));
+            list_pane(ui, app);
 
             dlg_options(ui, app);
             dlg_search(ui, app);

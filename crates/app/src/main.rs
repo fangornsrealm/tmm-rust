@@ -210,9 +210,10 @@ fn main() {
         start.status = startup_status;
         Ok(Box::new(TmmRunner {
             state: start,
-            screenshot,
+            screenshot: screenshot.clone(),
             armed: false,
             preset: preset.clone(),
+            repaint_left: if screenshot.is_some() { 8 } else { 0 },
         }) as Box<dyn eframe::App>)
     });
 
@@ -230,10 +231,22 @@ struct TmmRunner {
     /// the Search & Identify dialog on the selected entry; "tvtree" expands
     /// the first TV show). Useful for QA screenshots; ignored otherwise.
     preset: Option<String>,
+    /// How many more frames to request a repaint for (screenshot mode only),
+    /// so the second, real frame is guaranteed to render before we capture.
+    repaint_left: u32,
 }
 
 impl eframe::App for TmmRunner {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // In --screenshot mode the window otherwise never repaints a second
+        // time once it goes idle (no input / occlusion events on Wayland), so
+        // the screenshot callback in `ui` below would never fire. Request a
+        // handful of repaints so the second (real) frame is guaranteed to
+        // render and the PNG can be captured.
+        if self.screenshot.is_some() && self.repaint_left > 0 {
+            self.repaint_left -= 1;
+            ui.ctx().request_repaint();
+        }
         // One-shot preset (driven by `--preset`).
         if let Some(p) = self.preset.take() {
             match p.as_str() {
