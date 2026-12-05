@@ -30,6 +30,10 @@ Job 18. Review the Original JAVA code and implement missing features in order of
     TV show + episode NFOs, set NFOs)
   - Bulk edit dialog for movies + TV shows (Java MovieBulkEditDialog)
   - TV: scrape missing episodes + remove missing episodes (Java TvShowScrapeEpisodesAction)
+  - Update MediaInfo of selected entries: runs the mediainfo CLI over each
+    VIDEO file, updates codec/resolution/bitrate/duration/audio/subtitle
+    languages in the MediaFile store (Java MovieMediaInformationAction /
+    MovieReloadMediaInformationTask)
   - Toggle watched flag for selected entries, marking watched sets play_count
     = 1 + last_played = now, unwatching resets both (Java MovieToggleWatchedFlagAction)
   - Edit cast dialog for movies + TV shows (person-edit of the Java

@@ -2860,7 +2860,8 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
             &["Search & identify selected", "Search & identify current",
               "New movies", "New seasons", "New episodes",
               "Selected: scrape details", "Selected: download missing",
-              "TV: scrape missing episodes", "TV: remove missing episodes"],
+              "TV: scrape missing episodes", "TV: remove missing episodes",
+              "Update MediaInfo of selected"],
             |app, what| match what {
                 "Search & identify selected" | "Search & identify current" => app.open_search(),
                 "TV: scrape missing episodes" => {
@@ -2868,6 +2869,9 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
                 }
                 "TV: remove missing episodes" => {
                     app.status = crate::backend::remove_missing_episodes(app);
+                }
+                "Update MediaInfo of selected" => {
+                    app.status = crate::backend::update_media_info(app);
                 }
                 w => crate::backend::scrape_search(app, w),
             });

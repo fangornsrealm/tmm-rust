@@ -2752,6 +2752,119 @@ pub fn run_media_info_parser(xml: &str) -> String {
     }
 }
 
+/// Refresh the MediaInfo metadata (codec, resolution, bitrate, duration,
+/// audio codec, subtitle languages) of the VIDEO media files belonging to
+/// the selected entries, by running `mediainfo` on each video file.
+/// Mirrors Java `MovieMediaInformationAction` / `TvShowMediaInformationAction`
+/// (both run `MovieReloadMediaInformationTask` over the selection).
+pub fn update_media_info(app: &mut crate::app::App) -> String {
+    let mut targets: std::collections::HashSet<u64> = app.multi.clone();
+    if targets.is_empty() {
+        if !app.rows.iter().any(|r| r.id == app.selected) {
+            return "MediaInfo: nothing selected.".into();
+        }
+        targets.insert(app.selected);
+    }
+    let cat = app.category;
+    if cat == crate::model::Category::MovieSets {
+        return "MediaInfo only applies to movies and TV shows.".into();
+    }
+    let (movies, shows, _sets, mut files) = load_from_db(&app.storage_dir);
+    let row_by_id: std::collections::HashMap<u64, &crate::model::Row> =
+        app.rows.iter().map(|r| (r.id, r)).collect();
+    let selected_uuids: std::collections::HashSet<Uuid> = targets
+        .iter()
+        .filter_map(|&rid| row_by_id.get(&rid))
+        .filter(|r| r.category == cat)
+        .filter_map(|r| Uuid::parse_str(&r.uuid).ok())
+        .collect();
+
+    let mut n_ok = 0usize;
+    let mut n_fail = 0usize;
+    let mut first_err: Option<String> = None;
+
+    let video_ids: std::collections::HashSet<Uuid> = if cat == crate::model::Category::Movies {
+        movies
+            .iter()
+            .filter(|m| selected_uuids.contains(&m.id))
+            .flat_map(|m| m.media_files.iter().cloned())
+            .collect()
+    } else {
+        shows
+            .iter()
+            .filter(|s| selected_uuids.contains(&s.id))
+            .flat_map(|s| {
+                s.media_files
+                    .iter()
+                    .cloned()
+                    .chain(s.episodes.iter().flat_map(|e| e.media_files.iter().cloned()))
+            })
+            .collect()
+    };
+
+    for id in &video_ids {
+        let Some(f) = files.get_mut(id) else { continue };
+        if !f.file_type.eq_ignore_ascii_case("VIDEO") {
+            continue;
+        }
+        let path = f.file_path.clone();
+        match tmm_core::media_file::extract_media_info(&path) {
+            Ok(mi) => {
+                f.video_codec = mi.video_codec;
+                f.audio_codec = mi.audio_codec;
+                f.width = mi.width;
+                f.height = mi.height;
+                f.bitrate = mi.bitrate;
+                f.duration = mi.duration;
+                f.language = mi.language;
+                f.subtitle_languages = mi.subtitle_languages;
+                n_ok += 1;
+            }
+            Err(_) => {
+                n_fail += 1;
+                if first_err.is_none() {
+                    first_err =
+                        Some(format!("'{}': mediainfo failed or no video track", path.display()));
+                }
+            }
+        }
+    }
+
+    if n_ok == 0 && n_fail == 0 {
+        return "MediaInfo: no video files matched the selection.".into();
+    }
+
+    // Persist the updated MediaFile records (only the VIDEO files of the
+    // selected entries).
+    let mut errs = Vec::<String>::new();
+    if let Ok(store) = tmm_storage::media_file_store::MediaFileStore::new(&app.storage_dir) {
+        for id in &video_ids {
+            if let Some(f) = files.get(id) {
+                if f.file_type.eq_ignore_ascii_case("VIDEO") && store.save_media_file(f).is_err() {
+                    errs.push(format!("save media file {id}"));
+                }
+            }
+        }
+    }
+    if n_fail > 0 || !errs.is_empty() {
+        let (nm, ns, nt) = rebuild_rows(app);
+        let mut msg = format!(
+            "MediaInfo: {n_ok} updated, {n_fail} failed — library: {nm} movies, {ns} shows, {nt} sets"
+        );
+        if let Some(e) = first_err {
+            msg.push_str(&format!(" — {e}"));
+        }
+        if !errs.is_empty() {
+            msg.push_str(&format!(" ({} store errors)", errs.len()));
+        }
+        return msg;
+    }
+    let (nm, ns, nt) = rebuild_rows(app);
+    format!(
+        "MediaInfo: {n_ok} file(s) updated — library: {nm} movies, {ns} shows, {nt} sets"
+    )
+}
+
 /// Run the tmm-rust scraper's TMDB search parser on a canned response.
 /// This exercises the `parse_search` and `apply_details_to_movie` code paths
 /// without touching the network (the real `TmdbScraper::search_movies` makes
