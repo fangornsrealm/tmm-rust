@@ -365,11 +365,13 @@ impl eframe::App for TmmRunner {
                 let img = painter.read_screen_rgba([w, h]);
                 let n = w as usize * h as usize;
                 let mut buf = vec![0u8; n * 4];
-                for (dst, px) in buf.chunks_exact_mut(4).zip(img.pixels()) {
-                    dst[0] = px.r();
-                    dst[1] = px.g();
-                    dst[2] = px.b();
-                    dst[3] = px.a();
+                let pxs = img.pixels.as_slice();
+                for (dst, px) in buf.chunks_exact_mut(4).zip(pxs) {
+                    let [r, g, b, a] = px.to_srgba_unmultiplied();
+                    dst[0] = r;
+                    dst[1] = g;
+                    dst[2] = b;
+                    dst[3] = a;
                 }
                 match image::RgbaImage::from_raw(w, h, buf) {
                     Some(o) => {

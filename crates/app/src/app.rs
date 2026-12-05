@@ -246,6 +246,9 @@ pub struct App {
     pub expanded: HashSet<Node>,
 
     // dialogs
+    /// Job 19: which toolbar slot's action menu is open (its icon name —
+    /// "refresh", "search", "edit", …) — `None` when all are closed.
+    pub toolbar_open_menu: Option<String>,
     pub opts_open: bool,
     pub opt_source: String,
     pub opt_folder: String,
@@ -416,6 +419,7 @@ impl App {
             filter: "All".into(),
             status: "Ready.".into(),
             expanded: HashSet::new(),
+            toolbar_open_menu: None,
             opts_open: false,
             opt_source: "tmdb".into(),
             opt_folder: "D:\\Movies\\Library\\The".into(),
@@ -930,7 +934,7 @@ fn art_box_img(
     ui.painter().rect_filled(rect, 4.0, THUMB);
     match tex {
         Some(tex) => {
-            let s = tex.resolution();
+            let s = tex.size();
             // Fit inside the box, keep aspect ratio, never enlarge.
             let scale = (box_w / s[0] as f32).min(box_h / s[1] as f32).min(1.0);
             let w = s[0] as f32 * scale;
@@ -1035,7 +1039,7 @@ fn avatar_box(ui: &mut egui::Ui, app: &mut App, side: f32, path: &str) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
     ui.painter().rect_filled(rect, 6.0, THUMB);
     if let Some(tex) = tex {
-        let s = tex.resolution();
+        let s = tex.size();
         let aspect = if s[1] > 0 { s[0] as f32 / s[1] as f32 } else { 1.0 };
         let w = side.min(side * aspect);
         let h = side.min(side / aspect);
@@ -2936,9 +2940,17 @@ fn dlg_search(ui: &mut egui::Ui, app: &mut App) {
         });
 }
 
-// ── top toolbar: logo + icon buttons with drop-downs ───────────────────
+// ── top toolbar: logo + icon buttons with drop-downs (Job 19) ──────────
+// Job 19: the toolbar is TALLER, the symbols are LARGER (36px), and the
+// action's short label sits BELOW the symbol in a small font. The less
+// important entries of a menu are moved to the second row (the filter
+// row) as small buttons, so one click reaches them.
 
-fn dialog_dropdown(
+/// One primary toolbar slot: a 36px icon with the short action label
+/// underneath (small font). Clicking opens the action's menu as a popup
+/// window (unique per slot, so menus can't id-clash) and closes any other
+/// toolbar menu.
+fn toolbar_slot(
     ui: &mut egui::Ui,
     app: &mut App,
     icon: &str,
@@ -2946,47 +2958,110 @@ fn dialog_dropdown(
     submenu: &[&str],
     handler: fn(&mut App, &str),
 ) {
-    // Use egui::ComboBox for click-away-close / Escape / re-open handling.
-    // Each dropdown gets a unique id (`toolbar_dropdown::<label>`) to
-    // dodge egui's id-clash detection. The SVG icon is drawn to the left
-    // of the label via the `.icon` hook.
-    let id_salt = format!("toolbar_dropdown::{label}");
-    let width = (label.chars().count() as f32 * 7.0 + 42.0).max(96.0);
-    let icons = app.icons.clone();
-    let icon_name = icon.to_owned();
+    let slot_w = 64.0_f32;
+    let slot_h = 50.0_f32; // 36px icon + label + a little breathing room
+    let icon_size = 34.0_f32;
 
-    let mut chosen: Option<String> = None;
-    egui::ComboBox::from_id_salt(id_salt)
-        .width(width)
-        .height(26.0)
-        .selected_text(label.to_owned())
-        .icon(move |ui, rect, vis, _| {
-            // Draw the icon inside `rect`'s left half (the label sits
-            // immediately to the right).
-            let icons = icons.clone();
-            let icon_name = icon_name.clone();
-            if let Some(tex) = icons.tex_id(&icon_name) {
-                let icon_size = 16.0f32;
-                let icon_center = egui::pos2(rect.min.x + icon_size / 2.0 + 3.0, rect.center().y);
-                let icon_rect = egui::Rect::from_center_size(icon_center, egui::vec2(icon_size, icon_size));
-                ui.painter().image(
-                    tex,
-                    icon_rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    vis.fg_stroke.color,
-                );
-            }
-        })
-        .show_ui(ui, |ui| {
-            for s in submenu {
-                if ui.add(egui::Button::new(s.to_string()).fill(Color32::TRANSPARENT)).clicked() {
-                    chosen = Some(s.to_string());
-                    break;
-                }
-            }
+    // One single clickable rect for the whole slot (Job 19: icon on top,
+    // small label below). Everything inside is painted by hand, so the
+    // whole slot is one click target and no child widget can steal the click.
+    let open_resp = ui
+        .allocate_exact_size(egui::vec2(slot_w, slot_h), egui::Sense::click())
+        .1
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    let open = app.toolbar_open_menu.as_deref() == Some(label);
+    let rect = open_resp.rect;
+
+    // Hover highlight.
+    if open_resp.hovered() && !open {
+        ui.painter()
+            .rect_filled(rect.shrink(2.0), 5.0, ACCENT.gamma_multiply_u8(30));
+    }
+    // Open-menu highlight (visual cue that this slot owns the open menu).
+    if open {
+        ui.painter()
+            .rect_stroke(rect.shrink(1.0), 5.0, egui::Stroke::new(1.5, ACCENT), egui::StrokeKind::Middle);
+    }
+
+    // Icon: centred horizontally, in the top part of the slot.
+    if let Some(tex) = app.icons.tex_id(icon) {
+        let icon_c = egui::pos2(rect.center().x, rect.min.y + (slot_h - 14.0) / 2.0);
+        let r = egui::Rect::from_center_size(icon_c, egui::vec2(icon_size, icon_size));
+        ui.painter().image(
+            tex,
+            r,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            TEXT,
+        );
+    }
+
+    // Label below the icon (small font, centred, truncated to the slot width).
+    ui.painter().text(
+        egui::pos2(rect.center().x, rect.max.y - 4.0),
+        egui::Align2::CENTER_BOTTOM,
+        label,
+        egui::FontId::proportional(10.5),
+        TEXT,
+    );
+
+    if open_resp.clicked() {
+        app.toolbar_open_menu = if open { None } else { Some(label.to_owned()) };
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.toolbar_open_menu = None;
+    }
+
+    if app.toolbar_open_menu.as_deref() != Some(label) {
+        return;
+    }
+
+    let anchor = open_resp.rect.max;
+    let menu_w = submenu.iter().map(|s| s.chars().count() as f32 * 6.6).fold(90.0_f32, f32::max) + 34.0;
+    let menu_w = menu_w.max(120.0_f32);
+    let menu_h = submenu.len() as f32 * 24.0 + 8.0;
+
+    // Position the menu directly under the slot, clamped to the window.
+    let screen = egui::Rect::from_min_max(
+        egui::pos2(0.0, 0.0),
+        egui::pos2(
+            ui.ctx().input(|i| i.viewport().monitor_size).map_or(1920.0, |v| v.x),
+            ui.ctx().input(|i| i.viewport().monitor_size).map_or(1080.0, |v| v.y),
+        ),
+    );
+    let x = (anchor.x - 6.0).max(screen.min.x).min(screen.max.x - menu_w);
+    let y = if anchor.y + 6.0 + menu_h > screen.max.y {
+        (anchor.y - menu_h - 6.0).max(screen.min.y)
+    } else {
+        anchor.y + 6.0
+    };
+    let menu_min = egui::pos2(x, y);
+
+    let menu_id = format!("toolbar_menu::{label}");
+    egui::Area::new(egui::Id::unique(&menu_id))
+        .order(egui::Order::Foreground)
+        .fixed_pos(menu_min)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::central_panel(ui.style())
+                .inner_margin(egui::Margin::same(4))
+                .show(ui, |ui| {
+                    ui.set_min_width(menu_w);
+                    for s in submenu {
+                        if ui.add(egui::Button::new(s.to_string()).fill(Color32::TRANSPARENT)).clicked() {
+                            app.toolbar_open_menu = None;
+                            handler(app, s);
+                        }
+                    }
+                });
         });
-    if let Some(c) = chosen {
-        handler(app, &c);
+}
+
+/// A small button for the less-important toolbar entries that Job 19 moves
+/// to the second (filter) row.
+fn toolbar_mini(ui: &mut egui::Ui, app: &mut App, label: &str, action: fn(&mut App)) {
+    let b = egui::Button::new(egui::RichText::new(label).size(11.5).color(TEXT_DIM)).fill(Color32::TRANSPARENT);
+    if ui.add(b).clicked() {
+        action(app);
     }
 }
 
@@ -3001,31 +3076,19 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
         ui.add_space(8.0);
 
         // Icon buttons with dropdown submenus (per the last screenshot).
-        dialog_dropdown(ui, app, "refresh", "Update source(s)",
+        toolbar_slot(ui, app, "refresh", "Update",
             &["Refresh movies", "Refresh TV shows", "Refresh selected", "Refresh sets"],
             |app, what| crate::backend::refresh(app, what));
         ui.add(egui::Separator::default().vertical());
-        dialog_dropdown(ui, app, "search", "Search & scrape",
+        toolbar_slot(ui, app, "search", "Search",
             &["Search & identify selected", "Search & identify current",
-              "New movies", "New seasons", "New episodes",
-              "Selected: scrape details", "Selected: download missing",
-              "TV: scrape missing episodes", "TV: remove missing episodes",
-              "Update MediaInfo of selected"],
+              "New movies", "New seasons", "New episodes"],
             |app, what| match what {
                 "Search & identify selected" | "Search & identify current" => app.open_search(),
-                "TV: scrape missing episodes" => {
-                    app.status = crate::backend::scrape_missing_episodes(app);
-                }
-                "TV: remove missing episodes" => {
-                    app.status = crate::backend::remove_missing_episodes(app);
-                }
-                "Update MediaInfo of selected" => {
-                    app.status = crate::backend::update_media_info(app);
-                }
                 w => crate::backend::scrape_search(app, w),
             });
         ui.add(egui::Separator::default().vertical());
-        dialog_dropdown(ui, app, "edit", "Edit",
+        toolbar_slot(ui, app, "edit", "Edit",
             &["Edit details", "Bulk edit selected", "Edit cast", "Edit files",
               "Selected: edit details", "Selected: remove"],
             |app, what| {
@@ -3055,54 +3118,14 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
                 };
             });
         ui.add(egui::Separator::default().vertical());
-        dialog_dropdown(ui, app, "rename", "Rename & cleanup",
-            &["Preview rename", "Rename video", "Rename subs", "Merge duplicates",
-              "Selected: preview rename", "Selected: rename video",
-              "Selected: rename subs", "Selected: merge dups"],
+        toolbar_slot(ui, app, "rename", "Rename",
+            &["Preview rename", "Rename video", "Rename subs", "Merge duplicates"],
             |app, what| match what {
                 w if w.ends_with("preview rename") => app.open_rename_preview(),
                 other => crate::backend::rename_cleanup(app, other),
             });
         ui.add(egui::Separator::default().vertical());
-        if let Some(img) = app.icons.image("nfo", 16.0) {
-            if ui.add(egui::Button::image_and_text(img, "NFO")).clicked() {
-                app.status = crate::backend::write_nfos(app);
-            }
-        } else if ui.add(egui::Button::new("NFO")).clicked() {
-            app.status = crate::backend::write_nfos(app);
-        }
-        ui.add(egui::Separator::default().vertical());
-        dialog_dropdown(ui, app, "play_folder", "Play & folder",
-            &["Play selected", "Open folder of selected"],
-            |app, what| {
-                app.status = match what {
-                    "Play selected" => crate::backend::play_selected(app),
-                    _ => crate::backend::open_folder(app),
-                };
-            });
-        ui.add(egui::Separator::default().vertical());
-        dialog_dropdown(ui, app, "edit", "Lock & flags",
-            &["Lock selected", "Unlock selected", "Reset new flag",
-              "Toggle watched (selected)", "Toggle watched (all)"],
-            |app, what| {
-                app.status = match what {
-                    w if w.starts_with("Toggle watched") => {
-                        // "Toggle watched (all)" expands the selection to
-                        // every row of the current category first.
-                        if w == "Toggle watched (all)" && app.multi.is_empty() {
-                            app.multi = app.rows
-                                .iter()
-                                .filter(|r| r.category == app.category)
-                                .map(|r| r.id)
-                                .collect();
-                        }
-                        crate::backend::toggle_watched(app)
-                    }
-                    other => crate::backend::lock_reset(app, other),
-                };
-            });
-        ui.add(egui::Separator::default().vertical());
-        dialog_dropdown(ui, app, "new_set", "Movie sets",
+        toolbar_slot(ui, app, "new_set", "Sets",
             &["New blank set", "Link available movies (TMDB)"],
             |app, what| {
                 app.category = Category::MovieSets;
@@ -3122,7 +3145,7 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
         ui.add(egui::Separator::default().vertical());
-        dialog_dropdown(ui, app, "help", "Help & options",
+        toolbar_slot(ui, app, "help", "Options",
             &["Help", "Options"],
             |app, what| {
                 if what == "Options" {
@@ -3173,9 +3196,12 @@ fn ui_with_rect<R>(
 
 pub fn ui(ui: &mut egui::Ui, app: &mut App) {
     // ── top bar: logo + toolbar (icon buttons) ───────────────────────
+    // Job 19: the toolbar is a tall panel (58px) with 36px icons and the
+    // label under each icon in a small font.
     egui::Panel::top("topbar")
         .resizable(false)
-        .frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::symmetric(8, 3)))
+        .exact_size(58.0)
+        .frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::symmetric(8, 4)))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_height(ui.available_height());
@@ -3189,6 +3215,49 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
         .frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::symmetric(8, 2)))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                // Job 19: less important toolbar entries live on this second row.
+                ui.add(egui::Label::new(egui::RichText::new("Actions:").color(TEXT_DIM).size(11.5)));
+                toolbar_mini(ui, app, "NFO", |app| {
+                    app.status = crate::backend::write_nfos(app);
+                });
+                ui.add(egui::Separator::default().vertical());
+                toolbar_mini(ui, app, "Play", |app| {
+                    app.status = crate::backend::play_selected(app);
+                });
+                toolbar_mini(ui, app, "Folder", |app| {
+                    app.status = crate::backend::open_folder(app);
+                });
+                ui.add(egui::Separator::default().vertical());
+                toolbar_mini(ui, app, "Scrape details", |app| {
+                    crate::backend::scrape_search(app, "Selected: scrape details");
+                });
+                toolbar_mini(ui, app, "Download missing", |app| {
+                    crate::backend::scrape_search(app, "Selected: download missing");
+                });
+                ui.add(egui::Separator::default().vertical());
+                toolbar_mini(ui, app, "TV: scrape missing eps", |app| {
+                    app.status = crate::backend::scrape_missing_episodes(app);
+                });
+                toolbar_mini(ui, app, "TV: remove missing eps", |app| {
+                    app.status = crate::backend::remove_missing_episodes(app);
+                });
+                ui.add(egui::Separator::default().vertical());
+                toolbar_mini(ui, app, "MediaInfo", |app| {
+                    app.status = crate::backend::update_media_info(app);
+                });
+                toolbar_mini(ui, app, "Lock", |app| {
+                    app.status = crate::backend::lock_reset(app, "Lock selected");
+                });
+                toolbar_mini(ui, app, "Unlock", |app| {
+                    app.status = crate::backend::lock_reset(app, "Unlock selected");
+                });
+                toolbar_mini(ui, app, "Reset new", |app| {
+                    app.status = crate::backend::lock_reset(app, "Reset new flag");
+                });
+                toolbar_mini(ui, app, "Watched (sel)", |app| {
+                    app.status = crate::backend::toggle_watched(app);
+                });
+                ui.add(egui::Separator::default().vertical());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(egui::RichText::new("Filter:").color(TEXT_DIM).size(11.5)));
                     let filters = ["All", "Cert. PG", "Cert. PG-13", "Cert. TV-14", "No trailer", "Missing artwork"];

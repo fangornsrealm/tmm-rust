@@ -2,7 +2,14 @@
 
 Job 18. Review the Original JAVA code and implement missing features in order of importance.
 
-Job 19 The Toolbar is wider than the default window size. Make the Toolbar higher, make the symbols larger and write the text below the symbols, maybe in a smaller font. In Doubt move the less important buttons to the row below with the Filter.
+Job 19. [DONE] The Toolbar is wider than the default window size. Make the Toolbar higher, make the symbols larger and write the text below the symbols, maybe in a smaller font. In Doubt move the less important buttons to the row below with the Filter.
+  - Toolbar is now a 58px-tall panel: 34px icons with a small-font label below each.
+  - One-click slot (whole slot is the click target, icon+label painted by hand).
+  - Menus pop up under the slot; the less important entries (NFO, Play, Folder,
+    Scrape, Download missing, TV episode ops, MediaInfo, Lock/Unlock, Reset new,
+    Watched) moved to the second row next to the Filter box.
+  - Also wired the app to the pinned storytold egui fork (0.37) + craft-ui path
+    deps so craft-libs components can be used going forward (see Job 25).
 
 Job 20 The Options window does not show the settings that are obviously still active. The movie and tvshow directories are filled with defaults, not with the used settings. The API keys are not stored or not displayed. I set OMDB key. It is not present. Allow adult metadata (TMDB) is not stored or ignored. The TMDB scraper does not find adult movie metadata.
 
@@ -18,4 +25,4 @@ Job 25 Can we make the parts of the main window reactive to changes in size? Can
 
 Job 26 Can we make a right-click menu with the most common operations for the selected entries?
 
-
+Job 27 refactor huge source files into modules.
