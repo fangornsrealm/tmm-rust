@@ -1768,6 +1768,107 @@ pub fn bulk_edit(app: &mut crate::app::App) -> String {
     msg
 }
 
+/// Toggle the watched flag on the selected entries (Java
+/// `MovieToggleWatchedFlagAction`): marking watched sets `play_count = 1`
+/// and `last_played = now`; unwatching resets both to 0 / None. Persists to
+/// the JSON store + SQLite DB and refreshes the UI list.
+pub fn toggle_watched(app: &mut crate::app::App) -> String {
+    let mut targets: std::collections::HashSet<u64> = app.multi.clone();
+    if targets.is_empty() {
+        if !app.rows.iter().any(|r| r.id == app.selected) {
+            return "Toggle watched: nothing selected.".into();
+        }
+        targets.insert(app.selected);
+    }
+    let cat = app.category;
+    if cat == crate::model::Category::MovieSets {
+        return "Toggle watched only applies to movies and TV shows.".into();
+    }
+    let (movies, shows, _sets, _files) = load_from_db(&app.storage_dir);
+    let row_by_id: std::collections::HashMap<u64, &crate::model::Row> =
+        app.rows.iter().map(|r| (r.id, r)).collect();
+    let selected_uuids: std::collections::HashSet<Uuid> = targets
+        .iter()
+        .filter_map(|&rid| row_by_id.get(&rid))
+        .filter(|r| r.category == cat)
+        .filter_map(|r| Uuid::parse_str(&r.uuid).ok())
+        .collect();
+
+    let mut n_on = 0usize;
+    let mut n_off = 0usize;
+    let mut errs = Vec::<String>::new();
+    if cat == crate::model::Category::Movies {
+        let mut updated = Vec::<Movie>::new();
+        for m in movies.iter().filter(|m| selected_uuids.contains(&m.id)) {
+            let mut u = m.clone();
+            u.watched = !u.watched;
+            if u.watched {
+                u.play_count = u.play_count.max(1);
+                u.last_played = Some(chrono::Utc::now());
+                n_on += 1;
+            } else {
+                u.play_count = 0;
+                u.last_played = None;
+                n_off += 1;
+            }
+            u.touch();
+            updated.push(u);
+        }
+        if let Ok(store) = tmm_storage::movie_store::MovieStore::new(&app.storage_dir) {
+            for m in &updated {
+                if store.save_movie(m).is_err() {
+                    errs.push(format!("save '{}'", m.title));
+                }
+            }
+        }
+        if let Ok(db) = open_database(&app.storage_dir) {
+            for m in &updated {
+                let _ = db.upsert_movie(m);
+            }
+        }
+    } else if cat == crate::model::Category::TvShows {
+        let mut updated = Vec::<TvShow>::new();
+        for s in shows.iter().filter(|s| selected_uuids.contains(&s.id)) {
+            let mut u = s.clone();
+            u.watched = !u.watched;
+            if u.watched {
+                u.play_count = u.play_count.max(1);
+                u.last_played = Some(chrono::Utc::now());
+                n_on += 1;
+            } else {
+                u.play_count = 0;
+                u.last_played = None;
+                n_off += 1;
+            }
+            u.last_modified = chrono::Utc::now();
+            updated.push(u);
+        }
+        if let Ok(store) = tmm_storage::tvshow_store::TvShowStore::new(&app.storage_dir) {
+            for s in &updated {
+                if store.save_tvshow(s).is_err() {
+                    errs.push(format!("save '{}'", s.title));
+                }
+            }
+        }
+        if let Ok(db) = open_database(&app.storage_dir) {
+            for s in &updated {
+                let _ = db.upsert_tvshow(s);
+            }
+        }
+    }
+    if n_on + n_off == 0 {
+        return "Toggle watched: no stored entries matched the selection.".into();
+    }
+    let (nm, ns, nt) = rebuild_rows(app);
+    let mut msg = format!(
+        "Toggle watched: {n_on} marked watched, {n_off} marked unwatched — library: {nm} movies, {ns} shows, {nt} sets"
+    );
+    if !errs.is_empty() {
+        msg.push_str(&format!(" — {} failed", errs.len()));
+    }
+    msg
+}
+
 // ── TV missing episodes (Java: TvShowScrapeMissingEpisodesAction / ────
 // ── TvShowRemoveMissingEpisodesAction) ────────────────────────────────
 

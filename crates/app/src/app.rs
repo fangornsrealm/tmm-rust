@@ -2705,9 +2705,24 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
             });
         ui.add(egui::Separator::default().vertical());
         dialog_dropdown(ui, app, "edit", "Lock & flags",
-            &["Lock selected", "Unlock selected", "Reset new flag"],
+            &["Lock selected", "Unlock selected", "Reset new flag",
+              "Toggle watched (selected)", "Toggle watched (all)"],
             |app, what| {
-                app.status = crate::backend::lock_reset(app, what);
+                app.status = match what {
+                    w if w.starts_with("Toggle watched") => {
+                        // "Toggle watched (all)" expands the selection to
+                        // every row of the current category first.
+                        if w == "Toggle watched (all)" && app.multi.is_empty() {
+                            app.multi = app.rows
+                                .iter()
+                                .filter(|r| r.category == app.category)
+                                .map(|r| r.id)
+                                .collect();
+                        }
+                        crate::backend::toggle_watched(app)
+                    }
+                    other => crate::backend::lock_reset(app, other),
+                };
             });
         ui.add(egui::Separator::default().vertical());
         dialog_dropdown(ui, app, "new_set", "Movie sets",
