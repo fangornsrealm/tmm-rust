@@ -249,6 +249,10 @@ pub struct App {
     /// Job 19: which toolbar slot's action menu is open (its icon name —
     /// "refresh", "search", "edit", …) — `None` when all are closed.
     pub toolbar_open_menu: Option<String>,
+    /// Job 26: the right-click context menu on the media list. `Some(pos)`
+    /// is the screen position where the pointer was when the user
+    /// right-clicked a row; `None` when it's closed.
+    pub ctx_menu_at: Option<egui::Pos2>,
     pub opts_open: bool,
     pub opt_source: String,
     pub opt_folder: String,
@@ -420,6 +424,7 @@ impl App {
             status: "Ready.".into(),
             expanded: HashSet::new(),
             toolbar_open_menu: None,
+            ctx_menu_at: None,
             opts_open: false,
             opt_source: "tmdb".into(),
             opt_folder: "D:\\Movies\\Library\\The".into(),
@@ -3338,6 +3343,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
             dlg_rename_preview(ui, app);
             dlg_cast(ui, app);
             dlg_files(ui, app);
+            context_menu(ui, app);
         });
 }
 
@@ -3501,6 +3507,101 @@ fn list_pane(ui: &mut egui::Ui, app: &mut App) {
         Category::TvShows => tree_tv(ui, app),
         Category::MovieSets => tree_sets(ui, app),
     }
+
+    // Job 26: right-click anywhere in the list opens the context menu for
+    // the current selection (a plain click on a row already (re)selects it,
+    // so right-clicking a row works on that row; right-clicking the header
+    // or empty space works on whatever is currently selected).
+    if ui.input(|i| i.pointer.secondary_clicked()) {
+        app.ctx_menu_at = ui.input(|i| i.pointer.interact_pos());
+        app.toolbar_open_menu = None;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.ctx_menu_at = None;
+    }
+}
+
+/// Job 26: the right-click context menu on the media list. Shows the most
+/// common operations for the currently selected entries and opens them the
+/// same way the toolbar does. Rendered as a floating `Area` at the pointer.
+fn context_menu(ui: &mut egui::Ui, app: &mut App) {
+    if app.ctx_menu_at.is_none() {
+        return;
+    }
+    // Dismiss if the pointer was released somewhere (click outside closes).
+    if ui.ctx().input(|i| i.pointer.primary_clicked()) {
+        app.ctx_menu_at = None;
+        return;
+    }
+
+    let at = app.ctx_menu_at.unwrap();
+    let n = app.multi.len();
+
+    // The items (label + action). Kept data-driven so it's easy to extend.
+    struct Item(&'static str, fn(&mut App));
+    let items: Vec<Item> = vec![
+        Item("Search & identify", |app| app.open_search()),
+        Item("Edit details", |app| app.open_edit()),
+        Item("Edit cast", |app| app.open_cast()),
+        Item("Edit files", |app| app.open_files()),
+        Item("Bulk edit…", |app| app.bulk_open = true),
+        Item("Preview rename", |app| app.open_rename_preview()),
+        Item("Write NFO", |app| app.status = crate::backend::write_nfos(app)),
+        Item("Play", |app| app.status = crate::backend::play_selected(app)),
+        Item("Open folder", |app| app.status = crate::backend::open_folder(app)),
+        Item("Refresh selected", |app| crate::backend::refresh(app, "Refresh selected")),
+        Item("Scrape details", |app| crate::backend::scrape_search(app, "Selected: scrape details")),
+        Item("Download missing", |app| crate::backend::scrape_search(app, "Selected: download missing")),
+        Item("Lock", |app| app.status = crate::backend::lock_reset(app, "Lock selected")),
+        Item("Unlock", |app| app.status = crate::backend::lock_reset(app, "Unlock selected")),
+        Item("Toggle watched", |app| app.status = crate::backend::toggle_watched(app)),
+        Item("Remove…", |app| app.del_open = true),
+    ];
+
+    // Measure for sizing + clamping to the window.
+    let item_w = items.iter().map(|it| it.0.chars().count() as f32 * 6.6).fold(110.0_f32, f32::max);
+    let item_h = 22.0;
+    let menu_w = (item_w + 16.0).max(150.0);
+    let menu_h = items.len() as f32 * item_h + 8.0;
+
+    let win = egui::Rect::from_min_max(
+        egui::pos2(0.0, 0.0),
+        egui::pos2(
+            ui.ctx().input(|i| i.viewport().monitor_size).map_or(1920.0, |v| v.x),
+            ui.ctx().input(|i| i.viewport().monitor_size).map_or(1080.0, |v| v.y),
+        ),
+    );
+    let x = at.x.min(win.max.x - menu_w).max(win.min.x);
+    let y = if at.y + menu_h > win.max.y {
+        (at.y - menu_h).max(win.min.y)
+    } else {
+        at.y
+    };
+
+    egui::Area::new(egui::Id::unique("list_context_menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(x, y))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::central_panel(ui.style())
+                .inner_margin(egui::Margin::same(4))
+                .show(ui, |ui| {
+                    ui.set_min_width(menu_w);
+                    if n == 0 {
+                        ui.add(egui::Label::new(egui::RichText::new("nothing selected").weak().size(11.0)));
+                        ui.add(egui::Separator::default().horizontal());
+                    } else {
+                        ui.add(egui::Label::new(egui::RichText::new(format!("{n} item(s)")).weak().size(11.0)));
+                        ui.add(egui::Separator::default().horizontal());
+                    }
+                    for item in items {
+                        let (label, action) = (item.0, item.1);
+                        if ui.add(egui::Button::new(label.to_string()).fill(Color32::TRANSPARENT)).clicked() {
+                            app.ctx_menu_at = None;
+                            action(app);
+                        }
+                    }
+                });
+        });
 }
 
 #[cfg(test)]

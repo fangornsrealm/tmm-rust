@@ -23,6 +23,12 @@ Job 24 Can we make child windows (search, edit, ...) floating, independent of th
 
 Job 25 Can we make the parts of the main window reactive to changes in size? Can we lookup how to improve the UI experience or even use parts of https://github.com/storytold/craft-libs.git as a dependency?
 
-Job 26 Can we make a right-click menu with the most common operations for the selected entries?
+Job 26. [DONE] Can we make a right-click menu with the most common operations for the selected entries?
+  - Right-click anywhere in the media list (row, header or empty space) opens a
+    context menu at the pointer for the current selection.
+  - It offers the most common ops: Search & identify, Edit details/cast/files,
+    Bulk edit, Preview rename, Write NFO, Play, Open folder, Refresh selected,
+    Scrape details, Download missing, Lock/Unlock, Toggle watched, Remove.
+  - Each runs the same backend action as the toolbar, so behaviour is consistent.
 
 Job 27 refactor huge source files into modules.
