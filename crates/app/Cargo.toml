@@ -4,12 +4,20 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-eframe = { version = "0.38" }
-egui = "0.38"
-egui_extras = { version = "0.38", features = ["image", "http", "file"] }
-egui_glow = "0.38"
-epaint = "0.38"
+# egui family 0.37, patched to the storytold fork (workspace [patch.crates-io])
+# so the craft UI library (path deps below) links against the same egui.
+eframe = { version = "0.37" }
+egui = "0.37"
+egui_extras = { version = "0.37", features = ["image", "http", "file"] }
+egui_glow = "0.37"
+epaint = "0.37"
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Craft UI library (storytold): component patterns to draw from / use.
+# Path dep into the local checkout; links against the same pinned egui fork
+# (workspace [patch.crates-io]).
+craft-ui-widgets = { path = "/ssd2/artcraft.com/craft-libs/crates/ui-widgets" }
+craft-theme = { path = "/ssd2/artcraft.com/craft-libs/crates/theme" }
 
 # Backend: reuse the tmm-rust core crate (entities, storage, tasks) — NOT the
 # tmm-rust GUI (crates/ui) which is explicitly out of scope for this clone.
