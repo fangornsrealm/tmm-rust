@@ -54,6 +54,9 @@ pub struct TvShowRenamerProfile {
     pub colon_replacement: String,
     /// After the rename, delete stale files from the old folders.
     pub cleanup_unwanted: bool,
+    /// Preview mode (Java `TvShowRenamePreviewAction`): compute the new
+    /// paths without touching any file on disk.
+    pub dry_run: bool,
 }
 
 impl Default for TvShowRenamerProfile {
@@ -85,6 +88,7 @@ impl TvShowRenamerProfile {
             space_replacement: "_".to_string(),
             colon_replacement: "-".to_string(),
             cleanup_unwanted: false,
+            dry_run: false,
         }
     }
 
@@ -93,6 +97,14 @@ impl TvShowRenamerProfile {
         let mut p = Self::default_profile();
         p.name = "Subtitles".into();
         p.subtitles_only = true;
+        p
+    }
+
+    /// A profile with `dry_run = true` (preview mode, Java
+    /// `TvShowRenamePreviewAction`).
+    pub fn preview_profile() -> Self {
+        let mut p = Self::default_profile();
+        p.dry_run = true;
         p
     }
 }
@@ -320,7 +332,7 @@ pub fn rename_tvshow(input: &TvShowRenameInput) -> Result<TvShowRenameResult> {
             data_source_root.join(name)
         }
     };
-    if show_folder != PathBuf::from(".") {
+    if show_folder != PathBuf::from(".") && !profile.dry_run {
         std::fs::create_dir_all(&show_folder)
             .with_context(|| format!("cannot create show folder {}", show_folder.display()))?;
     }
@@ -406,8 +418,10 @@ pub fn rename_tvshow(input: &TvShowRenameInput) -> Result<TvShowRenameResult> {
                 Some(d) => d.clone(),
                 None => {
                     let d = show_folder.join(name);
-                    std::fs::create_dir_all(&d)
-                        .with_context(|| format!("cannot create season folder {}", d.display()))?;
+                    if !profile.dry_run {
+                        std::fs::create_dir_all(&d)
+                            .with_context(|| format!("cannot create season folder {}", d.display()))?;
+                    }
                     season_dirs.insert(season_nr, d.clone());
                     d
                 }
@@ -436,7 +450,7 @@ pub fn rename_tvshow(input: &TvShowRenameInput) -> Result<TvShowRenameResult> {
         let target_video_path = season_folder.join(format!("{target_basename}.{video_ext}"));
 
         // 3d: move the video (abort on failure).
-        if !profile.subtitles_only && target_video_path != old_video_path {
+        if !profile.dry_run && !profile.subtitles_only && target_video_path != old_video_path {
             std::fs::rename(&old_video_path, &target_video_path).with_context(|| {
                 format!(
                     "failed to move episode video {} -> {}",
@@ -480,7 +494,7 @@ pub fn rename_tvshow(input: &TvShowRenameInput) -> Result<TvShowRenameResult> {
                 };
                 let target_name = format!("{nfo_base}.nfo");
                 let target_path = season_folder.join(&target_name);
-                if src_exists && target_path != src_path {
+                if src_exists && target_path != src_path && !profile.dry_run {
                     if target_path.exists() {
                         std::fs::remove_file(&target_path).ok();
                     }
@@ -526,7 +540,7 @@ pub fn rename_tvshow(input: &TvShowRenameInput) -> Result<TvShowRenameResult> {
                     _ => format!("{target_basename}.{ext}"),
                 };
                 let target_path = season_folder.join(&target_name);
-                if src_exists && target_path != src_path {
+                if src_exists && target_path != src_path && !profile.dry_run {
                     if target_path.exists() {
                         std::fs::remove_file(&target_path).ok();
                     }
@@ -590,7 +604,7 @@ pub fn rename_tvshow(input: &TvShowRenameInput) -> Result<TvShowRenameResult> {
                     t
                 };
                 for target_path in &targets {
-                    if src_exists && target_path != &src_path {
+                    if src_exists && target_path != &src_path && !profile.dry_run {
                         if target_path.exists() {
                             std::fs::remove_file(target_path).ok();
                         }
@@ -629,7 +643,7 @@ pub fn rename_tvshow(input: &TvShowRenameInput) -> Result<TvShowRenameResult> {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "actor.jpg".to_string());
                 let target_path = season_folder.join(&target_name);
-                if src_exists && target_path != src_path {
+                if src_exists && target_path != src_path && !profile.dry_run {
                     if target_path.exists() {
                         std::fs::remove_file(&target_path).ok();
                     }
@@ -663,7 +677,7 @@ pub fn rename_tvshow(input: &TvShowRenameInput) -> Result<TvShowRenameResult> {
                     .unwrap_or("avi");
                 let target_name = format!("{target_basename}.trailer.{ext}");
                 let target_path = season_folder.join(&target_name);
-                if src_exists && target_path != src_path {
+                if src_exists && target_path != src_path && !profile.dry_run {
                     if target_path.exists() {
                         std::fs::remove_file(&target_path).ok();
                     }
@@ -724,7 +738,7 @@ pub fn rename_tvshow(input: &TvShowRenameInput) -> Result<TvShowRenameResult> {
                     continue;
                 }
                 let target_path = season_folder.join(&target_name);
-                if src_exists && target_path != src_path {
+                if src_exists && target_path != src_path && !profile.dry_run {
                     if target_path.exists() {
                         std::fs::remove_file(&target_path).ok();
                     }
@@ -748,24 +762,29 @@ pub fn rename_tvshow(input: &TvShowRenameInput) -> Result<TvShowRenameResult> {
         for f in files.iter() {
             let old_path = PathBuf::from(&f.file_path);
             if old_path.exists() && !kept_paths.contains(&old_path) {
-                if std::fs::remove_file(&old_path).is_ok() {
+                if profile.dry_run {
+                    // Preview: report the stale file, don't delete it.
+                    deleted.push(old_path.clone());
+                } else if std::fs::remove_file(&old_path).is_ok() {
                     deleted.push(old_path.clone());
                 }
             }
         }
         // Remove any now-empty original episode folders (not the show folder
         // and not the season folders we just created).
-        for dir in groups.keys() {
-            if dir != &show_folder
-                && !season_dirs.values().any(|s| s == dir)
-                && dir.exists()
-                && dir.is_dir()
-            {
-                let empty = std::fs::read_dir(dir)
-                    .map(|mut d| d.next().is_none())
-                    .unwrap_or(true);
-                if empty {
-                    let _ = std::fs::remove_dir(dir);
+        if !profile.dry_run {
+            for dir in groups.keys() {
+                if dir != &show_folder
+                    && !season_dirs.values().any(|s| s == dir)
+                    && dir.exists()
+                    && dir.is_dir()
+                {
+                    let empty = std::fs::read_dir(dir)
+                        .map(|mut d| d.next().is_none())
+                        .unwrap_or(true);
+                    if empty {
+                        let _ = std::fs::remove_dir(dir);
+                    }
                 }
             }
         }
@@ -897,6 +916,57 @@ mod tests {
         assert!(result.show_folder.join("poster.jpg").is_file());
         assert!(!video.exists());
 
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn tv_dry_run_reports_paths_without_touching_disk() {
+        let base = std::env::temp_dir().join(format!("tmm_tv_dry_{}", std::process::id()));
+        let old_ep_folder = base.join("old_episode");
+        std::fs::create_dir_all(&old_ep_folder).unwrap();
+        let video = old_ep_folder.join("S01E02.mkv");
+        std::fs::write(&video, b"v").unwrap();
+        let poster = old_ep_folder.join("poster.jpg");
+        std::fs::write(&poster, b"p").unwrap();
+
+        let mut s = show("Riverstone", 2021);
+        let video_mf = media_file(&video, "VIDEO");
+        let poster_mf = media_file(&poster, "POSTER");
+        let mut ep = Episode {
+            season_number: 1,
+            episode_number: 2,
+            title: "Pilot".to_string(),
+            ..Default::default()
+        };
+        ep.media_files.push(video_mf.id);
+        s.seasons.push(Season::new(1));
+        s.episodes.push(ep);
+        let files = vec![video_mf, poster_mf];
+
+        let profile = TvShowRenamerProfile {
+            dry_run: true,
+            ..TvShowRenamerProfile::default_profile()
+        };
+        let input = TvShowRenameInput {
+            show: &s,
+            files,
+            data_source_root: base.clone(),
+            profile,
+        };
+        let result = rename_tvshow(&input).unwrap();
+        assert_eq!(result.show_folder, base.join("Riverstone (2021)"));
+        let expected = result
+            .show_folder
+            .join("Season 1")
+            .join("Riverstone - S01E02 - Pilot.mkv");
+        assert!(
+            result.files.iter().any(|f| f.file_path == expected),
+            "dry-run did not report the expected episode path"
+        );
+        // The real files must remain untouched.
+        assert!(video.exists(), "original episode video was modified");
+        assert!(poster.exists(), "original poster was modified");
+        assert!(!result.show_folder.exists(), "dry-run must not create the show folder");
         std::fs::remove_dir_all(&base).ok();
     }
 

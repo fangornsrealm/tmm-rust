@@ -60,6 +60,10 @@ pub struct MovieRenamerProfile {
     /// After the rename, delete any stale files from the old folder that are
     /// no longer in the resulting file list. Off by default.
     pub cleanup_unwanted: bool,
+    /// Preview mode (Java `MovieRenamePreviewAction`): compute the new paths
+    /// without touching any file on disk. Stale files are *reported* in
+    /// `deleted_paths` instead of deleted.
+    pub dry_run: bool,
 }
 
 impl Default for MovieRenamerProfile {
@@ -76,6 +80,13 @@ impl MovieRenamerProfile {
         }
     }
 
+    /// A profile with `dry_run = true` (preview mode).
+    pub fn preview_profile() -> Self {
+        let mut p = Self::default_profile();
+        p.dry_run = true;
+        p
+    }
+
     /// tinyMediaManager's "Default" profile.
     pub fn default_profile() -> Self {
         Self {
@@ -90,6 +101,7 @@ impl MovieRenamerProfile {
             space_replacement: "_".to_string(),
             colon_replacement: "-".to_string(),
             cleanup_unwanted: false,
+            dry_run: false,
         }
     }
 
@@ -335,21 +347,22 @@ pub fn rename_movie(input: &MovieRenameInput) -> Result<MovieRenameResult> {
     };
 
     // ── step 2: move the video (abort on failure) ─────────────────────────
-    if new_folder != old_folder {
-        std::fs::create_dir_all(&new_folder)
-            .with_context(|| format!("cannot create new movie folder {}", new_folder.display()))?;
-    }
     let new_video_path = new_folder.join(format!("{new_basename}.{video_ext}"));
-
-    if !profile.subtitles_only && new_video_path != old_video_path {
-        std::fs::rename(&old_video_path, &new_video_path)
-            .with_context(|| {
-                format!(
-                    "failed to move video {} -> {}",
-                    old_video_path.display(),
-                    new_video_path.display()
-                )
-            })?;
+    if !profile.dry_run {
+        if new_folder != old_folder {
+            std::fs::create_dir_all(&new_folder)
+                .with_context(|| format!("cannot create new movie folder {}", new_folder.display()))?;
+        }
+        if !profile.subtitles_only && new_video_path != old_video_path {
+            std::fs::rename(&old_video_path, &new_video_path)
+                .with_context(|| {
+                    format!(
+                        "failed to move video {} -> {}",
+                        old_video_path.display(),
+                        new_video_path.display()
+                    )
+                })?;
+        }
     }
 
     // ── step 3: build the new file list ───────────────────────────────────
@@ -401,7 +414,7 @@ pub fn rename_movie(input: &MovieRenameInput) -> Result<MovieRenameResult> {
                 .unwrap_or("jpg");
             let target_name = format!("{standard_name}.{ext}");
             let target_path = new_folder.join(&target_name);
-            if src_exists && target_path != src_path {
+            if src_exists && target_path != src_path && !profile.dry_run {
                 if target_path.exists() {
                     std::fs::remove_file(&target_path).ok();
                 }
@@ -436,7 +449,7 @@ pub fn rename_movie(input: &MovieRenameInput) -> Result<MovieRenameResult> {
             };
             let target_name = format!("{nfo_base}.nfo");
             let target_path = new_folder.join(&target_name);
-            if src_exists && target_path != src_path {
+            if src_exists && target_path != src_path && !profile.dry_run {
                 if target_path.exists() {
                     std::fs::remove_file(&target_path).ok();
                 }
@@ -480,7 +493,7 @@ pub fn rename_movie(input: &MovieRenameInput) -> Result<MovieRenameResult> {
                 _ => format!("{new_basename}.{ext}"),
             };
             let target_path = new_folder.join(&target_name);
-            if src_exists && target_path != src_path {
+            if src_exists && target_path != src_path && !profile.dry_run {
                 if target_path.exists() {
                     std::fs::remove_file(&target_path).ok();
                 }
@@ -514,7 +527,7 @@ pub fn rename_movie(input: &MovieRenameInput) -> Result<MovieRenameResult> {
                 .unwrap_or("avi");
             let target_name = format!("{new_basename}.trailer.{ext}");
             let target_path = new_folder.join(&target_name);
-            if src_exists && target_path != src_path {
+            if src_exists && target_path != src_path && !profile.dry_run {
                 if target_path.exists() {
                     std::fs::remove_file(&target_path).ok();
                 }
@@ -550,7 +563,7 @@ pub fn rename_movie(input: &MovieRenameInput) -> Result<MovieRenameResult> {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "actor.jpg".to_string());
             let target_path = new_folder.join(&target_name);
-            if src_exists && target_path != src_path {
+            if src_exists && target_path != src_path && !profile.dry_run {
                 if target_path.exists() {
                     std::fs::remove_file(&target_path).ok();
                 }
@@ -608,7 +621,7 @@ pub fn rename_movie(input: &MovieRenameInput) -> Result<MovieRenameResult> {
                 continue;
             }
             let target_path = new_folder.join(&target_name);
-            if src_exists && target_path != src_path {
+            if src_exists && target_path != src_path && !profile.dry_run {
                 if target_path.exists() {
                     std::fs::remove_file(&target_path).ok();
                 }
@@ -635,13 +648,20 @@ pub fn rename_movie(input: &MovieRenameInput) -> Result<MovieRenameResult> {
                 && !kept_paths.contains(&old_path)
                 && old_path != new_video_path
             {
-                if std::fs::remove_file(&old_path).is_ok() {
+                if profile.dry_run {
+                    // Preview: report, don't delete.
+                    deleted.push(old_path.clone());
+                } else if std::fs::remove_file(&old_path).is_ok() {
                     deleted.push(old_path.clone());
                 }
             }
         }
         // Also remove the old folder if it is now empty and distinct.
-        if new_folder != old_folder && old_folder.exists() && old_folder.is_dir() {
+        if !profile.dry_run
+            && new_folder != old_folder
+            && old_folder.exists()
+            && old_folder.is_dir()
+        {
             let empty = std::fs::read_dir(&old_folder)
                 .map(|mut d| d.next().is_none())
                 .unwrap_or(true);
@@ -783,6 +803,43 @@ mod tests {
             .is_file());
         assert!(!video.exists());
 
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn dry_run_reports_new_paths_without_touching_disk() {
+        let base = std::env::temp_dir().join(format!("tmm_renamer_dry_{}", std::process::id()));
+        let old_folder = base.join("old_dir");
+        std::fs::create_dir_all(&old_folder).unwrap();
+        let video = old_folder.join("input.mkv");
+        std::fs::write(&video, b"v").unwrap();
+        let poster = old_folder.join("poster.jpg");
+        std::fs::write(&poster, b"p").unwrap();
+
+        let m = movie("Inception", 2010);
+        let files = vec![media_file(&video, "VIDEO"), media_file(&poster, "POSTER")];
+        let profile = MovieRenamerProfile {
+            subtitle_style: "".to_string(),
+            dry_run: true,
+            ..MovieRenamerProfile::default_profile()
+        };
+        let input = MovieRenameInput {
+            movie: &m,
+            movie_folder: old_folder.clone(),
+            data_source_root: Some(base.clone()),
+            files,
+            profile,
+        };
+        let result = rename_movie(&input).unwrap();
+        assert_eq!(result.new_folder, base.join("Inception 2010"));
+        assert!(result
+            .files
+            .iter()
+            .any(|f| f.file_path == base.join("Inception 2010").join("Inception 2010.mkv")));
+        // The real files must remain untouched.
+        assert!(video.exists(), "original video was modified in dry-run mode");
+        assert!(poster.exists(), "original poster was modified in dry-run mode");
+        assert!(!result.new_folder.exists(), "dry-run must not create the new folder");
         std::fs::remove_dir_all(&base).ok();
     }
 
