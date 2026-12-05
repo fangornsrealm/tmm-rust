@@ -383,6 +383,20 @@ pub struct RenamePreviewDetail {
     pub deleted: Vec<String>,
 }
 
+/// The kind of a cast / crew entry in the Edit cast dialog. Mirrors
+/// `tmm_core`'s `PersonType` but kept as a simple string here so the UI
+/// model doesn't depend on the core crate.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CastEntry {
+    /// Person's name.
+    pub name: String,
+    /// The role they play (character name for actors; the crew sub-role
+    /// otherwise, e.g. "Cinematography").
+    pub role: String,
+    /// Person type label (Actor / Director / Writer / Producer / Guest / Crew).
+    pub person_type: String,
+}
+
 /// One result from a search/identification query (TMDB, TVDB, …). Shown in
 /// the Search & Identify dialog's middle list; the selected one gets its
 /// poster, title and overview rendered on the right.

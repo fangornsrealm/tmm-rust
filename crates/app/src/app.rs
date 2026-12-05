@@ -329,6 +329,24 @@ pub struct App {
     /// rename ("Preview rename" action) is scoped to exactly these.
     pub rename_preview_scope: Option<HashSet<u64>>,
 
+    // ── Edit cast dialog ──────────────────────────────────────────────
+    /// Open flag for the Edit cast window (Edit → Edit cast).
+    pub cast_open: bool,
+    /// Working copy of the selected entry's people (person-edit panel of
+    /// the Java movie/show editor).
+    pub cast_entries: Vec<crate::model::CastEntry>,
+    /// The entry being edited: its Row id, uuid, category + title.
+    pub cast_row_id: u64,
+    pub cast_uuid: String,
+    pub cast_category: crate::model::Category,
+    pub cast_title: String,
+    /// "Add person" form: name, role, person type.
+    pub cast_add_name: String,
+    pub cast_add_role: String,
+    pub cast_add_type: String,
+    /// Index of the currently selected person row.
+    pub cast_selected: usize,
+
     // ── Edit details dialog ───────────────────────────────────────────
     /// Open flag for the Edit details window (Edit → Edit details).
     pub edit_open: bool,
@@ -436,6 +454,16 @@ impl App {
             rename_preview_hide_unchanged: false,
             rename_preview_details: Vec::new(),
             rename_preview_scope: None,
+            cast_open: false,
+            cast_entries: Vec::new(),
+            cast_row_id: 0,
+            cast_uuid: String::new(),
+            cast_category: Category::Movies,
+            cast_title: String::new(),
+            cast_add_name: String::new(),
+            cast_add_role: String::new(),
+            cast_add_type: "Actor".into(),
+            cast_selected: 0,
             bulk_open: false,
             bulk_year: false,
             bulk_language: false,
@@ -725,6 +753,42 @@ impl App {
         self.status = format!(
             "Rename preview: {n} item(s) — press Rename to apply (or Close to discard)."
         );
+    }
+
+    /// Open the Edit cast dialog (person-edit panel of the Java
+    /// `MovieEditorDialog` / `TvShowEditorDialog`) for the selected entry.
+    pub fn open_cast(&mut self) {
+        let Some(r) = self.selected_row().cloned() else {
+            self.status = "Edit cast: nothing selected.".into();
+            return;
+        };
+        if r.category == crate::model::Category::MovieSets {
+            self.status = "Edit cast applies to movies and TV shows only.".into();
+            return;
+        }
+        self.cast_row_id = r.id;
+        self.cast_uuid = r.uuid.clone();
+        self.cast_category = r.category;
+        self.cast_title = r.title.clone();
+        self.cast_entries =
+            crate::backend::load_cast(r.category, &r.uuid, &self.storage_dir);
+        self.cast_add_name.clear();
+        self.cast_add_role.clear();
+        self.cast_add_type = "Actor".into();
+        self.cast_selected = 0;
+        self.cast_open = true;
+    }
+
+    /// Save the Edit cast list: persist to tmm-storage + DB and refresh the
+    /// rows so the Cast tab shows the change immediately.
+    pub fn save_cast_dialog(&mut self) {
+        let entries = self.cast_entries.clone();
+        let cat = self.cast_category;
+        let uuid = self.cast_uuid.clone();
+        let dir = self.storage_dir.clone();
+        self.cast_open = false;
+        self.status = crate::backend::save_cast(cat, &uuid, &entries, &dir);
+        let _ = crate::backend::rebuild_rows_public(self);
     }
 
     /// Save the Edit details values: persist them to tmm-storage (when the
@@ -2296,6 +2360,158 @@ fn dlg_rename_preview(ui: &mut egui::Ui, app: &mut App) {
     }
 }
 
+// ── Edit cast dialog (Java person-edit of the movie/show editor) ────────
+
+/// Edit the cast / crew of the selected entry: a person list (name + role
+/// + person type) with "Add" and "Remove". "Save" replaces the entry's
+/// person vectors in storage; "Cancel" discards the working copy.
+fn dlg_cast(ui: &mut egui::Ui, app: &mut App) {
+    if !app.cast_open {
+        return;
+    }
+    let mut do_save = false;
+    let mut do_add = false;
+
+    egui::Window::new(format!("Edit cast — {}", app.cast_title))
+        .min_size(egui::vec2(560.0, 0.0))
+        .resizable(true)
+        .show(ctx_of(ui), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Add, remove or relabel the people credited on this entry.")
+                        .size(11.0),
+                )
+                .wrap_mode(egui::TextWrapMode::Extend),
+            );
+            ui.add_space(6.0);
+
+            let entries = &app.cast_entries;
+            let selected = app.cast_selected.min(entries.len().saturating_sub(1));
+
+            egui::ScrollArea::vertical()
+                .id_salt("cast_entries")
+                .auto_shrink([false, false])
+                .max_height(ui.available_height().max(260.0))
+                .show(ui, |ui| {
+                    for (i, e) in entries.iter().enumerate() {
+                        let is_sel = i == selected;
+                        if is_sel {
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_max(
+                                    ui.cursor().min,
+                                    ui.cursor().min + egui::vec2(ui.available_width(), 24.0),
+                                ),
+                                2.0,
+                                ROW_SEL,
+                            );
+                        }
+                        let row = ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(e.name.clone()).strong().size(11.5),
+                                )
+                                .truncate(),
+                            );
+                            if !e.role.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(e.role.clone()).size(10.5).color(TEXT_DIM),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("({})", e.person_type)).size(9.5).color(TEXT_DIM),
+                                ),
+                            );
+                        });
+                        if row.response.clicked() {
+                            app.cast_selected = i;
+                        }
+                    }
+                    if entries.is_empty() {
+                        ui.add(egui::Label::new(
+                            egui::RichText::new("No people on this entry yet.").size(11.0).color(TEXT_DIM),
+                        ));
+                    }
+                });
+            ui.add_space(8.0);
+
+            ui.add(egui::Label::new(egui::RichText::new("Add person").strong().size(10.5)));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add(egui::Label::new(egui::RichText::new("Name").size(10.5).color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.cast_add_name).min_size(egui::vec2(160.0, 20.0)));
+                ui.add(egui::Label::new(egui::RichText::new("Role").size(10.5).color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.cast_add_role).min_size(egui::vec2(120.0, 20.0)));
+                let cur = app.cast_add_type.clone();
+                let mut next_type: Option<String> = None;
+                let _ = egui::ComboBox::from_label("Type")
+                    .selected_text(cur.clone())
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for t in ["Actor", "Director", "Writer", "Producer", "Guest", "Crew"] {
+                            if ui.selectable_label(cur == t.to_string(), t.to_string()).clicked() {
+                                next_type = Some(t.to_string());
+                                break;
+                            }
+                        }
+                        None::<()>
+                    });
+                if let Some(v) = next_type {
+                    app.cast_add_type = v;
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new("＋ Add")).clicked() {
+                    do_add = true;
+                }
+                if ui.add_enabled(
+                    app.cast_selected < app.cast_entries.len(),
+                    egui::Button::new("− Remove selected"),
+                ).clicked()
+                {
+                    app.cast_entries.remove(app.cast_selected);
+                    app.cast_selected = 0;
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Cancel")).clicked() {
+                        app.cast_open = false;
+                        app.status = "Edit cast: cancelled.".into();
+                    }
+                    if ui.add(egui::Button::new("Save").fill(ACCENT).min_size(egui::vec2(90.0, 24.0))).clicked() {
+                        do_save = true;
+                    }
+                });
+            });
+        });
+
+    if do_add {
+        let name = app.cast_add_name.trim().to_string();
+        if name.is_empty() {
+            app.status = "Edit cast: name required to add a person.".into();
+        } else {
+            app.cast_entries.push(crate::model::CastEntry {
+                name,
+                role: app.cast_add_role.trim().to_string(),
+                person_type: app.cast_add_type.clone(),
+            });
+            app.cast_add_name.clear();
+            app.cast_add_role.clear();
+            app.cast_selected = app.cast_entries.len().saturating_sub(1);
+        }
+    }
+    if do_save {
+        app.save_cast_dialog();
+    }
+}
+
 // ── Search & Identify dialog ────────────────────────────────────────────
 
 /// A single result row in the middle list of the Search dialog.
@@ -2666,6 +2882,10 @@ fn toolbar(ui: &mut egui::Ui, app: &mut App) {
                         app.open_edit();
                         return;
                     }
+                    "Edit cast" => {
+                        app.open_cast();
+                        return;
+                    }
                     "Bulk edit selected" => {
                         app.bulk_open = true;
                         return;
@@ -2890,6 +3110,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
             dlg_edit(ui, app);
             dlg_bulk(ui, app);
             dlg_rename_preview(ui, app);
+            dlg_cast(ui, app);
         });
 }
 

@@ -30,11 +30,18 @@ Job 18. Review the Original JAVA code and implement missing features in order of
     TV show + episode NFOs, set NFOs)
   - Bulk edit dialog for movies + TV shows (Java MovieBulkEditDialog)
   - TV: scrape missing episodes + remove missing episodes (Java TvShowScrapeEpisodesAction)
+  - Toggle watched flag for selected entries, marking watched sets play_count
+    = 1 + last_played = now, unwatching resets both (Java MovieToggleWatchedFlagAction)
+  - Edit cast dialog for movies + TV shows (person-edit of the Java
+    MovieEditorDialog): list / add / relabel / remove actors, directors,
+    writers, producers, guests and other crew; persist to JSON stores + DB
   - Rename preview dialog (Java MovieRenamePreviewDialog / TvShowRenamerPreviewDialog):
-    dry-run of the renamer engine (`dry_run` profile on both renamers), old → new
+    dry-run of the renamer engine (dry-run profile on both renamers), old to new
     folder/file table with per-file mapping, "stale files would be deleted" report,
     "hide unchanged" filter, duplicate-destination warnings; "Rename" applies the
     real rename for only the checked rows.
+  Not implemented (deferred from Job 17): Edit files (needs a new media-file
+    list dialog; files are already viewable in the Files panel).
 
 Environment="OLLAMA_HOST=0.0.0.0:11434"
 Environment="OLLAMA_VULKAN=1"

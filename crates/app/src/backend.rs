@@ -32,8 +32,8 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::model::{
-    Artwork, Category, CrewMember, MediaFile as LAFMediaFile, Rating as LAFRating, RenamePreviewDetail,
-    RenamePreviewEntry, RenamePreviewFile, Row, Trailer as LATrailer,
+    Artwork, CastEntry, Category, CrewMember, MediaFile as LAFMediaFile, Rating as LAFRating,
+    RenamePreviewDetail, RenamePreviewEntry, RenamePreviewFile, Row, Trailer as LATrailer,
 };
 
 /// The persistable media-file entity (has a stable `id`). Distinct from the
@@ -3522,6 +3522,193 @@ pub fn save_details(
     }
 }
 
+/// Cast entry → core `Person`.
+fn cast_to_person(e: &CastEntry) -> tmm_core::movie::Person {
+    let pt = match e.person_type.as_str() {
+        "Director" => tmm_core::movie::PersonType::Director,
+        "Writer" => tmm_core::movie::PersonType::Writer,
+        "Producer" => tmm_core::movie::PersonType::Producer,
+        "Guest" => tmm_core::movie::PersonType::Guest,
+        "Actor" => tmm_core::movie::PersonType::Actor,
+        _ => tmm_core::movie::PersonType::Crew,
+    };
+    tmm_core::movie::Person {
+        name: e.name.clone(),
+        role: if e.role.trim().is_empty() { None } else { Some(e.role.clone()) },
+        person_type: pt,
+        ..Default::default()
+    }
+}
+
+/// Distribute a flat cast list back into the core entity's person vectors.
+fn apply_cast(
+    actors: &mut Vec<tmm_core::movie::Person>,
+    directors: &mut Vec<tmm_core::movie::Person>,
+    writers: &mut Vec<tmm_core::movie::Person>,
+    producers: &mut Vec<tmm_core::movie::Person>,
+    guests: &mut Vec<tmm_core::movie::Person>,
+    crew: &mut Vec<tmm_core::movie::Person>,
+    entries: &[CastEntry],
+) {
+    let mut a = Vec::new();
+    let mut d = Vec::new();
+    let mut w = Vec::new();
+    let mut p = Vec::new();
+    let mut g = Vec::new();
+    let mut c = Vec::new();
+    for e in entries {
+        let person = cast_to_person(e);
+        match e.person_type.as_str() {
+            "Actor" => a.push(person),
+            "Director" => d.push(person),
+            "Writer" => w.push(person),
+            "Producer" => p.push(person),
+            "Guest" => g.push(person),
+            _ => c.push(person),
+        }
+    }
+    *actors = a;
+    *directors = d;
+    *writers = w;
+    *producers = p;
+    *guests = g;
+    *crew = c;
+}
+
+/// Load the cast / crew list of the selected entry (person-edit panel of
+/// the Java movie/show editor): actors, then directors, writers, creators,
+/// then other crew — each with its role and person type.
+pub fn load_cast(
+    category: crate::model::Category,
+    entity_uuid: &str,
+    storage_dir: &std::path::Path,
+) -> Vec<CastEntry> {
+    let Ok(uuid) = uuid::Uuid::parse_str(entity_uuid) else {
+        return Vec::new();
+    };
+    match category {
+        crate::model::Category::Movies => {
+            let Ok(store) = tmm_storage::movie_store::MovieStore::new(storage_dir) else {
+                return Vec::new();
+            };
+            let Ok(Some(m)) = store.load_movie(&uuid) else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for (list, label) in [
+                (&m.actors, "Actor"),
+                (&m.directors, "Director"),
+                (&m.writers, "Writer"),
+                (&m.crew, "Crew"),
+            ] {
+                for p in list {
+                    out.push(CastEntry {
+                        name: p.name.clone(),
+                        role: p.role.clone().unwrap_or_default(),
+                        person_type: label.to_string(),
+                    });
+                }
+            }
+            out
+        }
+        crate::model::Category::TvShows => {
+            let Ok(store) = tmm_storage::tvshow_store::TvShowStore::new(storage_dir) else {
+                return Vec::new();
+            };
+            let Ok(Some(s)) = store.load_tvshow(&uuid) else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for (list, label) in [
+                (&s.actors, "Actor"),
+                (&s.creators, "Crew"),
+                (&s.crew, "Crew"),
+            ] {
+                for p in list {
+                    out.push(CastEntry {
+                        name: p.name.clone(),
+                        role: p.role.clone().unwrap_or_default(),
+                        person_type: label.to_string(),
+                    });
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Save the edited cast list (person-edit "Save" of the Java movie/show
+/// editor): replaces the entry's person vectors, persists to the JSON
+/// store + SQLite DB. Returns a status message.
+pub fn save_cast(
+    category: crate::model::Category,
+    entity_uuid: &str,
+    entries: &[CastEntry],
+    storage_dir: &std::path::Path,
+) -> String {
+    let Ok(uuid) = uuid::Uuid::parse_str(entity_uuid) else {
+        return "Saved (in-memory only — no storage id).".into();
+    };
+    match category {
+        crate::model::Category::Movies => {
+            let Ok(store) = tmm_storage::movie_store::MovieStore::new(storage_dir) else {
+                return "Save failed: movie store unavailable.".into();
+            };
+            let Ok(Some(mut m)) = store.load_movie(&uuid) else {
+                return "Save failed: movie not found in storage.".into();
+            };
+            apply_cast(
+                &mut m.actors,
+                &mut m.directors,
+                &mut m.writers,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut m.crew,
+                entries,
+            );
+            m.touch();
+            match store.save_movie(&m) {
+                Ok(()) => {
+                    if let Ok(db) = open_database(storage_dir) {
+                        let _ = db.upsert_movie(&m);
+                    }
+                    format!("Saved cast of '{}' ({} people).", m.title, entries.len())
+                }
+                Err(e) => format!("Save failed: {e}"),
+            }
+        }
+        crate::model::Category::TvShows => {
+            let Ok(store) = tmm_storage::tvshow_store::TvShowStore::new(storage_dir) else {
+                return "Save failed: TV-show store unavailable.".into();
+            };
+            let Ok(Some(mut s)) = store.load_tvshow(&uuid) else {
+                return "Save failed: show not found in storage.".into();
+            };
+            apply_cast(
+                &mut s.actors,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut s.creators,
+                &mut Vec::new(),
+                &mut s.crew,
+                entries,
+            );
+            s.last_modified = chrono::Utc::now();
+            match store.save_tvshow(&s) {
+                Ok(()) => {
+                    if let Ok(db) = open_database(storage_dir) {
+                        let _ = db.upsert_tvshow(&s);
+                    }
+                    format!("Saved cast of '{}' ({} people).", s.title, entries.len())
+                }
+                Err(e) => format!("Save failed: {e}"),
+            }
+        }
+        _ => "Cast editing applies to movies and TV shows only.".into(),
+    }
+}
+
 /// Store a hit's provider-specific id into `MediaIds`, using the dedicated
 /// field when the provider has one (tmdb/imdb/tvdb) and the generic `extra`
 /// map otherwise.
@@ -3845,6 +4032,12 @@ pub fn download_selected_missing_artwork(
 
 /// Rebuild the UI rows (all three categories) from the library currently
 /// persisted in `app.storage_dir` (SQLite database first, JSON fallback).
+/// Public alias so other modules (the cast editor) can refresh the row list
+/// after a save.
+pub fn rebuild_rows_public(app: &mut crate::app::App) -> (usize, usize, usize) {
+    rebuild_rows(app)
+}
+
 fn rebuild_rows(app: &mut crate::app::App) -> (usize, usize, usize) {
     let (movies, shows, sets, files) = load_from_db(&app.storage_dir);
     let (m, s, st) = core_library_to_laf(&movies, &shows, &sets, &files);
