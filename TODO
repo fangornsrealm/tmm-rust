@@ -1,55 +1,21 @@
 # Todo
 
-Job 16. [DONE] TMDB does not require an API key when using the original code. Also I was granted an API key from omdb and entered the full URL as well as only the key and still get the message that it is an invalid API key.
-  - Fix: TMDB now falls back to a built-in key when none is set (like the original
-    `TmdbMetadataProvider`), so no user key is needed (see `crates/scraper/src/tmdb/mod.rs`).
-  - Fix: pasted full example URLs are now reduced to their `apikey`/`api_key` parameter
-    (`crates/scraper/src/shared.rs::sanitize_api_key`), and invalid-key errors now say
-    "paste only the 32-character key, not the full URL" (`crates/scraper/src/omdb/mod.rs`).
-  - Also fixed a TMDB deserialization crash on results with `null` poster/date fields.
-
-Job 17. [DONE] Implement all the things that are just stubs at the moment. Also see the original JAVA code and implement missing features in order of importanct. When done with a feature, commit it.
-  Done (each committed as its own feature):
-  - Set confirmation (MovieSets) + set detail persistence (Java MovieSetChooserDialog)
-  - Refresh selected / Refresh sets (Java MovieUpdateAction / MovieSetUpdateMovieAction)
-  - Merge duplicates for movies + TV shows (Java MovieList.searchDuplicates + Movie.merge)
-  - New blank set + Add entry + Remove entry (persist to JSON stores + DB)
-  - New movies/seasons/episodes now do a real TMDB search (was a canned-parser demo)
-  - All core task stubs implemented + unit-tested (fetch_ratings, trailer_download,
-    update_datasource, remove_datasource, assign_movieset, extra_image_fetcher,
-    find_missing, subtitle_download, actor_image_fetcher, artwork download, remove dummy)
-  Not implemented (large new-UI features, not stubs): Edit → Edit cast / Edit files
-    (would need new dialogs for the cast/files lists; cast is already viewable in the
-    Cast panel and files in the Files panel).
-
 Job 18. Review the Original JAVA code and implement missing features in order of importance.
-  Done (each committed as its own feature):
-  - Lock / Unlock / Reset new flag (Java MovieLockAction / MovieUnlockAction)
-  - Play selected + Open folder (Java MoviePlayAction / MovieOpenFolderAction)
-  - Write NFO files (Java MovieWriteNfoAction / TvShowWriteNfoAction, movie +
-    TV show + episode NFOs, set NFOs)
-  - Bulk edit dialog for movies + TV shows (Java MovieBulkEditDialog)
-  - TV: scrape missing episodes + remove missing episodes (Java TvShowScrapeEpisodesAction)
-  - Update MediaInfo of selected entries: runs the mediainfo CLI over each
-    VIDEO file, updates codec/resolution/bitrate/duration/audio/subtitle
-    languages in the MediaFile store (Java MovieMediaInformationAction /
-    MovieReloadMediaInformationTask)
-  - Toggle watched flag for selected entries, marking watched sets play_count
-    = 1 + last_played = now, unwatching resets both (Java MovieToggleWatchedFlagAction)
-  - Edit cast dialog for movies + TV shows (person-edit of the Java
-    MovieEditorDialog): list / add / relabel / remove actors, directors,
-    writers, producers, guests and other crew; persist to JSON stores + DB
-  - Rename preview dialog (Java MovieRenamePreviewDialog / TvShowRenamerPreviewDialog):
-    dry-run of the renamer engine (dry-run profile on both renamers), old to new
-    folder/file table with per-file mapping, "stale files would be deleted" report,
-    "hide unchanged" filter, duplicate-destination warnings; "Rename" applies the
-    real rename for only the checked rows.
-  Not implemented (deferred from Job 17): Edit files (needs a new media-file
-    list dialog; files are already viewable in the Files panel).
 
-Environment="OLLAMA_HOST=0.0.0.0:11434"
-Environment="OLLAMA_VULKAN=1"
-Environment="OLLAMA_FLASH_ATTENTION=1"
-Environment="OLLAMA_CONTEXT_LENGTH=262144"
-Environment="OLLAMA_KEEP_ALIVE=15m"
-Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+Job 19 The Toolbar is wider than the default window size. Make the Toolbar higher, make the symbols larger and write the text below the symbols, maybe in a smaller font. In Doubt move the less important buttons to the row below with the Filter.
+
+Job 20 The Options window does not show the settings that are obviously still active. The movie and tvshow directories are filled with defaults, not with the used settings. The API keys are not stored or not displayed. I set OMDB key. It is not present. Allow adult metadata (TMDB) is not stored or ignored. The TMDB scraper does not find adult movie metadata.
+
+Job 21 The options window has only a single folder for Movies. Make that a list and add a Add Movie folder button like for TvShows.
+
+Job 22 If movies and TvShows are stored in the same directory it is all inserted into Movies when searching for movies. See if you can make the parser distinguish between the two types and either parse into the appropriate bucket or at least ignore the type we are not searching for.
+
+Job 23 The search window does find results, but the list panel does not show anything but the header and a random field marked in blue. Adn the details panel shows an image that is much too small and the rest of the information unformatted in a single line of text besides it.
+
+Job 24 Can we make child windows (search, edit, ...) floating, independent of the main window in size and position? Currently they can only be displayed on the same space as the main window.
+
+Job 25 Can we make the parts of the main window reactive to changes in size? Can we lookup how to improve the UI experience or even use parts of https://github.com/storytold/craft-libs.git as a dependency?
+
+Job 26 Can we make a right-click menu with the most common operations for the selected entries?
+
+
