@@ -10,6 +10,7 @@ pub mod nfo;
 pub mod entities;
 pub mod movie_set;
 pub mod scan;
+pub mod export;
 
 // Re-export common types
 pub use movie::{Movie, Person, Rating, Trailer};

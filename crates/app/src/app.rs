@@ -259,6 +259,10 @@ pub struct App {
     pub add_title: String,
     pub add_year: String,
     pub del_open: bool,
+    /// Export-list dialog (Job 28: CSV/M3U/JMTE export of the selection).
+    pub export_open: bool,
+    pub export_path: String,
+    pub export_format: usize,
 
     // ── Bulk edit dialog (Java: MovieBulkEditAction / BulkEditDialog) ──
     /// Open flag for the Bulk-edit window (Edit → Bulk edit).
@@ -447,6 +451,9 @@ impl App {
             add_title: String::new(),
             add_year: String::new(),
             del_open: false,
+            export_open: false,
+            export_path: String::new(),
+            export_format: 0,
             rename_preview_open: false,
             rename_preview_rows: Vec::new(),
             rename_preview_action: String::new(),
@@ -2249,6 +2256,63 @@ fn dlg_add(ui: &mut egui::Ui, app: &mut App) {
         });
 }
 
+/// Export-list dialog (Job 28: Java MovieExportAction / templates).
+/// Writes the selection to CSV / M3U / JSON via the jmte-subset engine.
+fn dlg_export(ui: &mut egui::Ui, app: &mut App) {
+    if !app.export_open {
+        return;
+    }
+    let formats = ["CSV", "M3U", "JSON"];
+    let mut do_export = false;
+    egui::Window::new("Export list")
+        .min_size(egui::vec2(420.0, 0.0))
+        .collapsible(false)
+        .resizable(true)
+        .default_pos(egui::pos2(300.0, 180.0))
+        .show(ctx_of(ui), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Target file:").color(TEXT_DIM));
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.export_path)
+                        .min_size(egui::vec2(260.0, 20.0))
+                        .hint_text("/path/to/export.csv"),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Format:").color(TEXT_DIM));
+                egui::ComboBox::from_id_salt("export_format")
+                    .selected_text(formats[app.export_format.min(formats.len() - 1)])
+                    .show_ui(ui, |ui| {
+                        for (i, f) in formats.iter().enumerate() {
+                            ui.selectable_value(&mut app.export_format, i, *f);
+                        }
+                    });
+                ui.colored_label(
+                    TEXT_DIM,
+                    egui::RichText::new(format!(
+                        "{} entries selected",
+                        app.multi.len().max(if app.multi.is_empty() { 1 } else { 0 })
+                    ))
+                    .size(10.5),
+                );
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Cancel")).clicked() {
+                        app.export_open = false;
+                    }
+                    if ui.add(egui::Button::new("Export")).clicked() {
+                        let path = app.export_path.clone();
+                        let fmt = app.export_format;
+                        app.status = crate::backend::export_list(app, &path, fmt);
+                        app.export_open = false;
+                    }
+                });
+            });
+        });
+}
+
 fn dlg_del(ui: &mut egui::Ui, app: &mut App) {
     if !app.del_open {
         return;
@@ -3660,6 +3724,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
     dlg_options(ui, app);
     dlg_search(ui, app);
     dlg_add(ui, app);
+    dlg_export(ui, app);
     dlg_del(ui, app);
     dlg_edit(ui, app);
     dlg_bulk(ui, app);
@@ -3881,6 +3946,7 @@ fn context_menu(ui: &mut egui::Ui, app: &mut App) {
         Item("Lock", |app| app.status = crate::backend::lock_reset(app, "Lock selected")),
         Item("Unlock", |app| app.status = crate::backend::lock_reset(app, "Unlock selected")),
         Item("Toggle watched", |app| app.status = crate::backend::toggle_watched(app)),
+        Item("Export list…", |app| app.export_open = true),
         Item("Remove…", |app| app.del_open = true),
     ];
 

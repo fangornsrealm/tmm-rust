@@ -4666,6 +4666,100 @@ pub fn refresh_imdb_rating(movie: &tmm_core::movie::Movie) -> tmm_core::movie::M
         .unwrap_or_else(|| movie.clone())
 }
 
+/// Export the selected entries to a file (Job 28, Java `MovieExportAction`
+/// / `MediaEntityExporter` + the stock `templates/` jmte engine).
+///
+/// `format` selects the renderer:
+/// 0 = CSV (title,year,path — like `ListExampleCsv`),
+/// 1 = M3U playlist (like `ListM3U`),
+/// 2 = JSON (one object per entry).
+///
+/// The CSV/M3U renderers go through `tmm_core::export` (the jmte-subset
+/// engine) so the stock template syntax stays available; the file is written
+/// to `path` (parent directories created).
+pub fn export_list(app: &mut crate::app::App, path: &str, format: usize) -> String {
+    let path = path.trim();
+    if path.is_empty() {
+        return "Export: no target file given.".into();
+    }
+    let mut targets: std::collections::HashSet<u64> = app.multi.clone();
+    if targets.is_empty() {
+        if !app.rows.iter().any(|r| r.id == app.selected) {
+            return "Export: nothing selected.".into();
+        }
+        targets.insert(app.selected);
+    }
+    let rows: Vec<&crate::model::Row> = app
+        .rows
+        .iter()
+        .filter(|r| targets.contains(&r.id))
+        .filter(|r| r.category != crate::model::Category::MovieSets)
+        .collect();
+    if rows.is_empty() {
+        return "Export: no movies/TV shows in the selection.".into();
+    }
+
+    let template_rows: Vec<tmm_core::export::TemplateRow> = rows
+        .iter()
+        .map(|r| {
+            tmm_core::export::TemplateRow::new(vec![
+                ("title", r.title.clone()),
+                ("year", r.year.map(|y| y.to_string()).unwrap_or_default()),
+                ("path", r.file_path.clone()),
+            ])
+        })
+        .collect();
+
+    let content = match format {
+        1 => {
+            // M3U playlist through the jmte-subset engine.
+            let template = tmm_core::export::ExportTemplate {
+                name: "m3u".into(),
+                template_type: "movie".into(),
+                extension: "m3u".into(),
+                list_source: "${foreach movies movie}\\#EXTM3U\n\\#EXTINF\\:${index_movie},${movie.title}\n${movie.title}${end}\n".into(),
+            };
+            tmm_core::export::render(&template, &template_rows)
+        }
+        2 => {
+            // JSON: one object per entry.
+            let objects: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "title": r.title,
+                        "year": r.year,
+                        "path": r.file_path,
+                        "uuid": r.uuid,
+                    })
+                })
+                .collect();
+            serde_json::to_string_pretty(&objects).unwrap_or_default()
+        }
+        _ => {
+            // CSV through the engine (ListExampleCsv style).
+            let template = tmm_core::export::ExportTemplate {
+                name: "csv".into(),
+                template_type: "movie".into(),
+                extension: "csv".into(),
+                list_source: "${foreach movies movie}${movie.title},${movie.year},${movie.path}${end}\n".into(),
+            };
+            tmm_core::export::render(&template, &template_rows)
+        }
+    };
+
+    let target = std::path::PathBuf::from(path);
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    match std::fs::write(&target, content.as_bytes()) {
+        Ok(_) => format!("Exported {} entries to {}", rows.len(), target.display()),
+        Err(e) => format!("Export failed: {e}"),
+    }
+}
+
 /// Download the theme song for the selected TV shows (Job 28, mirrors Java
 /// `TvShowThemeDownloadTask`): `http://tvthemes.plexapp.com/<tvdbId>.mp3`
 /// written as `theme.mp3` into each show folder.
