@@ -3,8 +3,10 @@ name = "tmm-rust"
 version = "0.1.0"
 edition = "2024"
 
-# Integration tests need a library target to import from; it reuses the
-# binary's sources so there is exactly one copy of the code.
+# Integration tests need a library target to import from (e.g.
+# `tests/settings_persist.rs`). It deliberately reuses the binary's sources
+# so there is exactly one copy of the code; the bin target below is the
+# same file, which Cargo warns about — that is expected and harmless.
 [lib]
 name = "tmm_rust_lib"
 path = "src/main.rs"

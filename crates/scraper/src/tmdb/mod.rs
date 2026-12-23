@@ -682,6 +682,69 @@ pub fn parse_iso_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     None
 }
 
+/// The TMDB provider as a [`tmm_core::movie::tasks::MovieMetadataProvider`].
+///
+/// `tmm-core` defines the trait (it cannot depend on this crate — the edge
+/// runs the other way), so this is where the seam is filled in. Implementing
+/// it here rather than in the app keeps the app free of provider specifics
+/// and lets any caller scrape movies through the shared task.
+pub struct TmdbMovieProvider {
+    scraper: TmdbScraper,
+}
+
+impl TmdbMovieProvider {
+    /// Build a provider for `api_key`. An empty key is fine: the scraper
+    /// falls back to its bundled key, exactly like the app's search path.
+    pub fn new(api_key: impl Into<String>) -> Self {
+        Self {
+            scraper: TmdbScraper::new(api_key.into()),
+        }
+    }
+}
+
+impl tmm_core::movie::tasks::MovieMetadataProvider for TmdbMovieProvider {
+    fn name(&self) -> &'static str {
+        "tmdb"
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        year: Option<i32>,
+        allow_adult: bool,
+    ) -> anyhow::Result<Vec<tmm_core::movie::tasks::MovieHit>> {
+        let hits = self
+            .scraper
+            .search_movies_with_adult_language(query, year, allow_adult, None)
+            .map_err(|e| anyhow::anyhow!("TMDB search: {e}"))?;
+        Ok(hits
+            .into_iter()
+            .map(|h| {
+                let year = h.year();
+                tmm_core::movie::tasks::MovieHit {
+                    id: h.tmdb_id.to_string(),
+                    title: h.title,
+                    year,
+                    vote: h.vote_average as f64,
+                }
+            })
+            .collect())
+    }
+
+    fn details(&self, id: &str) -> anyhow::Result<Option<tmm_core::Movie>> {
+        let tmdb_id: i64 = id
+            .parse()
+            .map_err(|_| anyhow::anyhow!("TMDB id {id:?} is not a number"))?;
+        let details = self
+            .scraper
+            .get_movie_details(tmdb_id)
+            .map_err(|e| anyhow::anyhow!("TMDB details for {id}: {e}"))?;
+        // Merged onto an empty base: the task keeps the movie's local file
+        // paths by merging this result into it.
+        Ok(Some(apply_details_to_movie(details, &tmm_core::Movie::new())))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

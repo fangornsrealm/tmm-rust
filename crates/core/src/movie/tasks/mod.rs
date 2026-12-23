@@ -19,7 +19,10 @@ pub use fetch_ratings::MovieFetchRatingsTask;
 pub use find_missing::MovieFindMissingTask;
 pub use remove_datasource::MovieRemoveDatasourceTask;
 pub use rename::{MovieRenamer, MovieRenamerProfile, MovieRenameTask};
-pub use scrape::{MovieScrapeParams, MovieScrapeTask};
+pub use scrape::{
+    MovieHit, MovieMetadataProvider, MovieScrapeParams, MovieScrapeTask, MovieSearchAndScrapeOptions,
+    ScraperMetadataConfig, ScrapeReport,
+};
 pub use subtitle_download::{MovieSubtitleSearchAndDownloadTask, SubtitleResult};
 pub use trailer_download::MovieTrailerDownloadTask;
 pub use update_datasource::{MovieUpdateDatasourceTask, UpdateMode};
