@@ -4412,6 +4412,49 @@ pub struct SubtitleKeys {
     pub opensubtitles_com: String,
 }
 
+/// Query the keyless Yify-subtitles provider (no API key needed, like the
+/// Java `YifySubtitlesProvider`). Kept separate so a Yify outage never
+/// affects the key-based providers.
+pub fn search_yify_subtitles(
+    query: &str,
+    imdb_id: Option<&str>,
+    language: &str,
+) -> SubtitleProviderResult {
+    let q = query.trim();
+    // Yify's detail pages are indexed by IMDb id; without one, search IMDb
+    // for the id first (best-effort).
+    let id: Option<String> = imdb_id
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            if q.is_empty() {
+                return None;
+            }
+            tmm_scraper::imdb::ImdbScraper::new()
+                .search(q, Some("movie"))
+                .ok()?
+                .into_iter()
+                .next()
+                .map(|r| r.id)
+        });
+    let Some(id) = id else {
+        return SubtitleProviderResult {
+            provider: "yify".into(),
+            hits: Vec::new(),
+            error: Some("no IMDb id known (set one or search by title)".into()),
+        };
+    };
+    let scraper = tmm_scraper::yifysubtitles::YifySubtitlesScraper::new();
+    match scraper.search(&id, Some(language)) {
+        Ok(hits) => SubtitleProviderResult { provider: "yify".into(), hits, error: None },
+        Err(e) => SubtitleProviderResult {
+            provider: "yify".into(),
+            hits: Vec::new(),
+            error: Some(e.to_string()),
+        },
+    }
+}
+
 /// Search the configured subtitle providers for one title (Job 27).
 ///
 /// The Subdl / OpenSubtitles / OpenSubtitles.com scrapers were implemented
@@ -4487,6 +4530,32 @@ pub fn search_subtitles(
             error: Some("skipped — no API key (Options → API keys)".into()),
         });
     }
+
+    // ── OpenSubtitles (legacy v5 XML-RPC) ──
+    if !keys.opensubtitles.trim().is_empty() {
+        let scraper = tmm_scraper::opensubtitles::OpenSubtitlesScraper::new(keys.opensubtitles.trim());
+        match scraper.search(q, imdb_id.filter(|s| !s.is_empty()), Some(lang)) {
+            Ok(hits) => out.push(SubtitleProviderResult {
+                provider: "opensubtitles".into(),
+                hits,
+                error: None,
+            }),
+            Err(e) => out.push(SubtitleProviderResult {
+                provider: "opensubtitles".into(),
+                hits: Vec::new(),
+                error: Some(e.to_string()),
+            }),
+        }
+    } else {
+        out.push(SubtitleProviderResult {
+            provider: "opensubtitles".into(),
+            hits: Vec::new(),
+            error: Some("skipped — no API key (Options → API keys)".into()),
+        });
+    }
+
+    // ── Yify-subtitles (keyless, mirrors the Java provider list) ──
+    out.push(search_yify_subtitles(q, imdb_id, lang));
 
     out
 }
@@ -6049,13 +6118,19 @@ mod tests {
 
     // ── Job 27: subtitle providers are reachable from the app ──
 
-    /// Every provider without a key must report *why* it contributed
-    /// nothing, instead of the UI showing a bare empty list.
+    /// Every key-based provider without a key must report *why* it
+    /// contributed nothing, instead of the UI showing a bare empty list.
+    /// (Keyless providers like Yify may attempt a lookup on an empty query;
+    /// they are not required to explain a missing key.)
     #[test]
     fn subtitle_search_without_keys_reports_what_was_skipped() {
         let out = search_subtitles("Inception", None, "en", &SubtitleKeys::default());
-        assert_eq!(out.len(), 2, "both key-based providers should be reported");
-        for r in &out {
+        let keyed: Vec<_> = out
+            .iter()
+            .filter(|r| r.provider == "subdl" || r.provider == "opensubtitles" || r.provider == "opensubtitles_com")
+            .collect();
+        assert_eq!(keyed.len(), 3, "all key-based providers should be reported");
+        for r in keyed {
             assert!(r.hits.is_empty());
             let e = r.error.as_deref().unwrap_or_default();
             assert!(e.contains("no API key"), "{} should explain itself: {e}", r.provider);
