@@ -12,9 +12,8 @@
 //! detection logic is unit-tested offline. `ArdDetector` wraps the real
 //! ffmpeg invocation.
 
-use std::io::{BufRead, BufReader, Read};
+
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use regex::Regex;
 
@@ -123,7 +122,7 @@ pub fn classify(samples: &[ArSample], settings: &ArdSettings) -> Option<f32> {
             sum = v;
             count = 1;
         }
-        if best_cluster.map(|(bs, bc)| count > bc).unwrap_or(true) {
+        if best_cluster.map(|(_, bc)| count > bc).unwrap_or(true) {
             best_cluster = Some((sum, count));
         }
     }

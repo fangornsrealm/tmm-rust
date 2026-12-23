@@ -4638,7 +4638,7 @@ pub fn download_subtitles(
 /// known, else searches by title. Best-effort: the movie is returned
 /// unchanged when IMDb cannot be reached.
 pub fn refresh_imdb_rating(movie: &tmm_core::movie::Movie) -> tmm_core::movie::Movie {
-    use tmm_core::movie::tasks::fetch_ratings::{apply_ratings, MovieFetchRatingsTask};
+    use tmm_core::movie::tasks::fetch_ratings::MovieFetchRatingsTask;
     use tmm_core::movie::Rating;
 
     let scraper = tmm_scraper::imdb::ImdbScraper::new();
