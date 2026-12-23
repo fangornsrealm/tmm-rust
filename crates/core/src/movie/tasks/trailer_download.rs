@@ -5,6 +5,9 @@
 //! `MovieTrailerDownloadTask`: pick the *best* trailer of a set, and dedupe
 //! trailers into the movie by URL so re-scrapes don't stack duplicates.
 
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
 use crate::movie::{Movie, Trailer};
 
 /// A candidate trailer (mirrors the scraper's `HdTrailersTrailer` shape).
@@ -66,6 +69,77 @@ pub fn pick_best(candidates: &[TrailerCandidate]) -> Option<TrailerCandidate> {
     }).map(|i| candidates[i].clone())
 }
 
+/// Download a trailer file next to the movie, mirroring Java's
+/// `MovieTrailerDownloadTask`: YouTube URLs are converted with `yt-dlp`
+/// (when installed), direct video URLs are fetched over HTTP.
+///
+/// Returns the path written, or an error string describing why nothing was
+/// downloaded. Never panics; callers report the string.
+pub fn download_trailer_file(movie: &Movie, url: &str) -> Result<PathBuf, String> {
+    let folder = movie
+        .get_folder()
+        .ok_or_else(|| "movie has no file path — cannot place the trailer".to_string())?;
+    let base = movie.get_basename().unwrap_or_else(|| "movie".to_string());
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("trailer URL is empty".into());
+    }
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("create {}: {e}", folder.display()))?;
+
+    if is_youtube_url(url) {
+        // Java shells out to the same external tool for YouTube trailers.
+        let out = format!("{}/{base}.trailer.%(ext)s", folder.display());
+        let status = Command::new("yt-dlp")
+            .args(["-f", "best[height<=1080]/best", "-o", &out, url])
+            .status()
+            .map_err(|e| {
+                format!("yt-dlp not available (needed for YouTube trailers): {e}")
+            })?;
+        if !status.success() {
+            return Err(format!("yt-dlp failed for {url}"));
+        }
+        // yt-dlp appends the extension; prefer .mp4 then .mkv then .webm.
+        for ext in ["mp4", "mkv", "webm"] {
+            let p = PathBuf::from(format!("{}/{base}.trailer.{ext}", folder.display()));
+            if p.exists() {
+                return Ok(p);
+            }
+        }
+        return Err(format!("yt-dlp finished but produced no trailer file in {}", folder.display()));
+    }
+
+    // Direct video URL: blocking HTTP fetch.
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("tinyMediaManager-Rust (trailer download)")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("GET {url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GET {url}: HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().map_err(|e| format!("read {url}: {e}"))?;
+    let ext = Path::new(url)
+        .extension()
+        .map(|e| e.to_string_lossy().to_string())
+        .filter(|e| !e.is_empty() && e.len() <= 5)
+        .unwrap_or_else(|| "mp4".to_string());
+    let target = PathBuf::from(format!("{}/{base}.trailer.{ext}", folder.display()));
+    std::fs::write(&target, &bytes)
+        .map_err(|e| format!("write {}: {e}", target.display()))?;
+    Ok(target)
+}
+
+/// True for YouTube watch/short/youtu.be URLs (Java `Utils.YOUTUBE_PATTERN`).
+pub fn is_youtube_url(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    (u.starts_with("http://") || u.starts_with("https://"))
+        && (u.contains("youtube.com/") || u.contains("youtube-nocookie.com/") || u.contains("youtu.be/"))
+}
+
 /// Merge `candidates` into `movie.trailers`, dropping any whose URL is
 /// already present.
 pub fn merge_trailers(movie: &mut Movie, candidates: &[TrailerCandidate]) {
@@ -97,6 +171,27 @@ mod tests {
             name: Some(name.to_string()),
             provider: Some("hdtrailers".to_string()),
         }
+    }
+
+    #[test]
+    fn detects_youtube_urls() {
+        assert!(is_youtube_url("https://www.youtube.com/watch?v=abc"));
+        assert!(is_youtube_url("https://youtu.be/abc"));
+        assert!(!is_youtube_url("https://example.com/trailer.mp4"));
+        assert!(!is_youtube_url("magnet:?xt=urn:abc"));
+    }
+
+    #[test]
+    fn download_trailer_file_requires_a_folder() {
+        let m = Movie::new();
+        assert!(download_trailer_file(&m, "https://x/a.mp4").is_err());
+    }
+
+    #[test]
+    fn download_trailer_file_rejects_empty_url() {
+        let mut m = Movie::new();
+        m.file_path = Some(std::path::PathBuf::from("/x/movie.mkv"));
+        assert!(download_trailer_file(&m, "  ").is_err());
     }
 
     #[test]

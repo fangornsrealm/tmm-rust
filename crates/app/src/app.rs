@@ -308,6 +308,8 @@ pub struct App {
     pub subs_imdb_id: String,
     /// Per-provider results; a provider with an `error` contributed nothing.
     pub subs_results: Vec<crate::backend::SubtitleProviderResult>,
+    /// Status of the last subtitle download ("", or a short summary line).
+    pub subs_download_status: String,
     /// Whether a search has been run at least once (so the dialog can show
     /// "no results yet" vs "no results").
     pub subs_searched: bool,
@@ -455,6 +457,7 @@ impl App {
             subs_query: String::new(),
             subs_imdb_id: String::new(),
             subs_results: Vec::new(),
+            subs_download_status: String::new(),
             subs_searched: false,
             cast_open: false,
             cast_entries: Vec::new(),
@@ -2647,7 +2650,25 @@ fn dlg_subtitles(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
             if run {
+                app.subs_download_status.clear();
                 app.run_subtitle_search();
+            }
+
+            // Download the best hit of each provider next to the selected
+            // movie (Job 28: Java MovieSubtitleSearchAndDownloadTask).
+            if !app.subs_results.is_empty()
+                && ui.button("Download best subtitle").clicked()
+            {
+                let results = app.subs_results.clone();
+                let status = crate::backend::download_subtitles(app, &results);
+                app.subs_download_status = status.clone();
+                app.status = status;
+            }
+            if !app.subs_download_status.is_empty() {
+                ui.colored_label(
+                    Color32::from_rgb(140, 190, 140),
+                    egui::RichText::new(app.subs_download_status.as_str()).size(10.5),
+                );
             }
 
             ui.add_space(6.0);
@@ -3509,6 +3530,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
                 toolbar_mini(ui, app, "Download missing", |app| {
                     crate::backend::scrape_search(app, "Selected: download missing");
                 });
+                toolbar_mini(ui, app, "Trailer", |app| {
+                    app.status = crate::backend::download_trailer(app);
+                });
                 ui.add(egui::Separator::default().vertical());
                 toolbar_mini(ui, app, "TV: scrape missing eps", |app| {
                     app.status = crate::backend::scrape_missing_episodes(app);
@@ -3842,6 +3866,8 @@ fn context_menu(ui: &mut egui::Ui, app: &mut App) {
         Item("Refresh selected", |app| crate::backend::refresh(app, "Refresh selected")),
         Item("Scrape details", |app| crate::backend::scrape_search(app, "Selected: scrape details")),
         Item("Download missing", |app| crate::backend::scrape_search(app, "Selected: download missing")),
+        Item("Download trailer", |app| app.status = crate::backend::download_trailer(app)),
+        Item("Detect 3D (SBS)", |app| app.status = crate::backend::detect_3d(app)),
         Item("Lock", |app| app.status = crate::backend::lock_reset(app, "Lock selected")),
         Item("Unlock", |app| app.status = crate::backend::lock_reset(app, "Unlock selected")),
         Item("Toggle watched", |app| app.status = crate::backend::toggle_watched(app)),

@@ -1,5 +1,6 @@
 //! Movie tasks - scraping, renaming, downloading, and datasource operations.
 
+pub mod ard_detector;
 pub mod assign_movieset;
 pub mod delete;
 pub mod extra_image_fetcher;
@@ -24,5 +25,5 @@ pub use scrape::{
     ScraperMetadataConfig, ScrapeReport,
 };
 pub use subtitle_download::{MovieSubtitleSearchAndDownloadTask, SubtitleResult};
-pub use trailer_download::MovieTrailerDownloadTask;
+pub use trailer_download::{download_trailer_file, is_youtube_url, MovieTrailerDownloadTask};
 pub use update_datasource::{MovieUpdateDatasourceTask, UpdateMode};

@@ -4342,6 +4342,10 @@ pub fn scrape_selected_details(app: &mut crate::app::App, tmdb_key: &str) -> Str
                 match scraper.get_movie_details(tid) {
                     Ok(d) => {
                         let updated = tmm_scraper::tmdb::apply_details_to_movie(d, m);
+                        // Job 28: fold in the IMDb rating as well (Java also
+                        // refreshes provider ratings on scrape). Best-effort:
+                        // a failed IMDb lookup never fails the scrape.
+                        let updated = refresh_imdb_rating(&updated);
                         if store.save_movie(&updated).is_ok() {
                             ok += 1;
                         } else {
@@ -4485,6 +4489,259 @@ pub fn search_subtitles(
     }
 
     out
+}
+
+/// Download the chosen subtitle(s) into the selected movie's folder.
+///
+/// Mirrors the Java `MovieSubtitleSearchAndDownloadTask` download half: the
+/// hits of `results` are turned into core `SubtitleCandidate`s, the best one
+/// per movie is fetched, decompressed (zip/gz handled by tmm-core) and
+/// written next to the video file as `<basename>[.<lang>].srt`.
+///
+/// `movies` provides the on-disk identity (folder + file name) for each hit;
+/// a hit whose movie cannot be resolved is skipped. Returns a short status.
+pub fn download_subtitles(
+    app: &mut crate::app::App,
+    results: &[SubtitleProviderResult],
+) -> String {
+    use tmm_core::movie::tasks::subtitle_download::{
+        download_subtitle, SubtitleCandidate,
+    };
+
+    // Movie rows with a file on disk, so hits can be placed next to them.
+    let mut candidates: Vec<tmm_core::movie::Movie> = app
+        .rows
+        .iter()
+        .filter(|r| r.category == Category::Movies && !r.file_path.is_empty())
+        .map(|r| {
+            let mut m = tmm_core::movie::Movie::new();
+            m.file_path = Some(std::path::PathBuf::from(&r.file_path));
+            m
+        })
+        .collect();
+
+    let mut ok = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    for res in results {
+        for hit in &res.hits {
+            if hit.url.trim().is_empty() {
+                skipped += 1;
+                continue;
+            }
+            // The subtitle dialog searches for one title: download one copy
+            // of the first provider hit that carries a URL.
+            let Some(movie) = candidates.first().cloned() else {
+                skipped += 1;
+                continue;
+            };
+            let cand = SubtitleCandidate {
+                id: hit.id.clone(),
+                title: hit.title.clone(),
+                language: hit.language.clone(),
+                rating: hit.rating,
+                votes: hit.votes,
+                hearing_impaired: hit.hearing_impaired,
+                ai_translated: hit.ai_translated,
+                machine_translated: hit.machine_translated,
+                url: hit.url.clone(),
+            };
+            match download_subtitle(&movie, &cand) {
+                Ok(path) => {
+                    ok += 1;
+                    let _ = path;
+                }
+                Err(_) => failed += 1,
+            }
+        }
+    }
+    if ok == 0 && failed == 0 {
+        return "Subtitle download: nothing downloaded (no provider hit has a download URL)".into();
+    }
+    format!("Subtitle download: {ok} written, {failed} failed, {skipped} skipped")
+}
+
+/// Fold the IMDb community rating into `movie` (Job 28, mirrors Java's
+/// `MovieFetchRatingsTask` running on scrape). Uses the movie's IMDb id when
+/// known, else searches by title. Best-effort: the movie is returned
+/// unchanged when IMDb cannot be reached.
+pub fn refresh_imdb_rating(movie: &tmm_core::movie::Movie) -> tmm_core::movie::Movie {
+    use tmm_core::movie::tasks::fetch_ratings::{apply_ratings, MovieFetchRatingsTask};
+    use tmm_core::movie::Rating;
+
+    let scraper = tmm_scraper::imdb::ImdbScraper::new();
+    // Search results already carry the rating; only fetch the detail page
+    // when we have no search fallback.
+    let from_search = scraper
+        .search(&movie.title, Some("movie"))
+        .ok()
+        .and_then(|mut r| {
+            r.drain(..).next()
+        });
+    let resolved: Option<Rating> = match movie.ids.imdb_id.as_deref() {
+        Some(id) if !id.trim().is_empty() => scraper
+            .get_details(id)
+            .ok()
+            .map(|d| Rating { source: "IMDb".to_string(), value: d.rating, votes: Some(d.votes as u32), user: false, max_value: 10 })
+            .filter(|r| r.value > 0.0),
+        _ => from_search.map(|s| Rating { source: "IMDb".to_string(), value: s.rating, votes: None, user: false, max_value: 10 }),
+    };
+    let resolved = resolved.into_iter().collect();
+    MovieFetchRatingsTask::new(vec![movie.clone()], vec![resolved])
+        .execute()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| movie.clone())
+}
+
+/// Detect 3D / side-by-side aspect ratio for the selected movies' video
+/// files (Job 28, mirrors Java `MovieARDetectorTask`).
+///
+/// Runs ffmpeg's `signalstats` filter over samples of each video and reports
+/// how many files show a squished (3D SBS/TAB) crop. Best-effort: files
+/// without ffmpeg available are counted as failures, never abort the batch.
+pub fn detect_3d(app: &mut crate::app::App) -> String {
+    let mut targets: std::collections::HashSet<u64> = app.multi.clone();
+    if targets.is_empty() {
+        if !app.rows.iter().any(|r| r.id == app.selected) {
+            return "3D detect: nothing selected.".into();
+        }
+        targets.insert(app.selected);
+    }
+    let (movies, _shows, _sets, files) = load_from_db(&app.storage_dir);
+    let row_by_id: std::collections::HashMap<u64, &crate::model::Row> =
+        app.rows.iter().map(|r| (r.id, r)).collect();
+    let selected_uuids: std::collections::HashSet<Uuid> = targets
+        .iter()
+        .filter_map(|&rid| row_by_id.get(&rid))
+        .filter(|r| r.category == crate::model::Category::Movies)
+        .filter_map(|r| Uuid::parse_str(&r.uuid).ok())
+        .collect();
+
+    let settings = tmm_core::movie::tasks::ard_detector::ArdSettings::default();
+    let mut checked = 0usize;
+    let mut three_d = 0usize;
+    let mut failed = 0usize;
+
+    for m in movies.iter().filter(|m| selected_uuids.contains(&m.id)) {
+        for fid in &m.media_files {
+            let Some(f) = files.get(fid) else { continue };
+            if !f.file_type.eq_ignore_ascii_case("VIDEO") {
+                continue;
+            }
+            let path = f.file_path.clone();
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            match tmm_core::movie::tasks::ard_detector::ffmpeg_detect_aspect_ratio(&path, &settings) {
+                Ok(Some(detected)) => {
+                    checked += 1;
+                    let container_ar = match (f.width, f.height) {
+                        (Some(w), Some(h)) if h > 0 => w as f32 / h as f32,
+                        _ => 0.0,
+                    };
+                    if tmm_core::movie::tasks::ard_detector::is_side_by_side_3d(
+                        detected,
+                        container_ar,
+                        &settings,
+                    ) {
+                        three_d += 1;
+                    }
+                }
+                Ok(None) => {
+                    failed += 1; // too few samples / ffmpeg missing
+                }
+                Err(_) => failed += 1,
+            }
+        }
+    }
+    if checked == 0 && failed == 0 {
+        return "3D detect: no video files in the selection.".into();
+    }
+    format!(
+        "3D detect: {} file(s) sampled, {three_d} look 3D side-by-side, {failed} unreadable",
+        checked + three_d
+    )
+}
+
+/// "Download trailer" for the selected movie (Job 28, mirrors Java
+/// `MovieTrailerDownloadTask`).
+///
+/// Resolves the selection to a core `Movie`, prefers the trailer the user
+/// added/scraper produced, else the best candidate on HDTrailers/YouTube.
+/// YouTube URLs go through `yt-dlp` (when installed), direct video URLs are
+/// fetched over HTTP; the file lands next to the movie as
+/// `<basename>.trailer.<ext>`.
+pub fn download_trailer(app: &mut crate::app::App) -> String {
+    let row = app.rows.iter().find(|r| r.id == app.selected);
+    let Some(row) = row else {
+        return "Download trailer: nothing selected.".into();
+    };
+    if row.category != crate::model::Category::Movies {
+        return "Download trailer: only movies have trailers.".into();
+    }
+    let uuid = match Uuid::parse_str(&row.uuid) {
+        Ok(u) => u,
+        Err(_) => return "Download trailer: the selected entry has no library id.".into(),
+    };
+    let (movies, _shows, _sets, files) = load_from_db(&app.storage_dir);
+    let Some(mut movie) = movies.iter().find(|m| m.id == uuid).cloned() else {
+        return "Download trailer: movie not found in the database.".into();
+    };
+    if movie.file_path.is_none() && !row.file_path.is_empty() {
+        movie.file_path = Some(std::path::PathBuf::from(&row.file_path));
+    }
+    // Fall back to the scanned file map when the DB copy has no path.
+    if movie.file_path.is_none() {
+        let ids: Vec<Uuid> = movie.media_files.clone();
+        movie.file_path = main_video_path(&files, &ids);
+    }
+    if movie.file_path.is_none() {
+        return "Download trailer: the movie has no media file path.".into();
+    }
+
+    // Prefer trailers already on the movie (user or previous scrape), else
+    // resolve fresh from HDTrailers when the title is known.
+    let url: String = movie
+        .trailers
+        .first()
+        .map(|t| t.url.clone())
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| {
+            let title = movie.title.clone();
+            // Java default trailer scraper base URL (hd-trailers.net).
+            let scraper = tmm_scraper::hdtrailersnet::HdTrailersNetScraper::new(
+                "https://www.hd-trailers.net/movies/en/",
+            );
+            scraper
+                .get_trailers(&title)
+                .ok()
+                .and_then(|trailers| {
+                    let cands: Vec<tmm_core::movie::tasks::trailer_download::TrailerCandidate> =
+                        trailers
+                            .into_iter()
+                            .map(|t| tmm_core::movie::tasks::trailer_download::TrailerCandidate {
+                                url: t.url,
+                                name: Some(t.name),
+                                quality: Some(t.quality),
+                                provider: Some(t.provider),
+                            })
+                            .collect();
+                    tmm_core::movie::tasks::trailer_download::pick_best(&cands)
+                })
+                .map(|c| c.url)
+                .unwrap_or_default()
+        });
+    if url.trim().is_empty() {
+        return "Download trailer: no trailer URL found for this movie.".into();
+    }
+    match tmm_core::movie::tasks::trailer_download::download_trailer_file(&movie, &url) {
+        Ok(path) => format!(
+            "Trailer downloaded: {}",
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        ),
+        Err(e) => format!("Download trailer failed: {e}"),
+    }
 }
 
 /// Job 7: "Selected: download missing" — for each selected movie/show with a

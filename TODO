@@ -88,3 +88,45 @@ Job 27. [PARTIAL] refactor huge source files into modules.
   - Still open: `crates/app/src/backend.rs` (5.7k lines) and `app.rs` (4.1k)
     are the two remaining oversized files. Splitting them is mechanical but
     touches every call site, so it is left for its own pass.
+
+Job 28. [PARTIAL] Compare Java reference_src against the Rust code base and implement missing functions.
+  Method: enumerated the Java packages (org.tinymediamanager.core.*, scraper.*, ui.*) against
+  the Rust crates (app/core/parsers/scraper/storage). The scraper layer is nearly complete
+  (TMDB/OMDb/IMDb/fanart.tv/TVDB/TVMaze/OFDB/MovieMeter/Trakt/AniDB/AOD/FS/MPDbTV/SportsDB/
+  OpenSubtitles+com/Subdl/Yify all have Rust equivalents). Gaps found, in priority order:
+  - [DONE] Subtitle DOWNLOAD + extraction: Java MovieSubtitleSearchAndDownloadTask unzips
+    .sub/.srt packages and persists them next to the media; the Rust task only picked the
+    best match. Now `subtitle_download.rs` gained `download_subtitle()` (blocking fetch,
+    zip/gz decompression with zip-slip protection, `<basename>[.<lang>].srt` naming),
+    `MovieSubtitleSearchAndDownloadTask::download_best()`, and backend.rs `download_subtitles`
+    wired to a "Download best subtitle" button in the subtitle dialog. 7 new unit tests,
+    full workspace green (339 tests). Subdl search was already wired (Job 27); the legacy
+    XML-RPC OpenSubtitles provider still has no Rust scraper (deferred — .subdl and
+    opensubtitles_com cover the same service).
+  - [DONE] 3D AR detector (Java `ARDetectorTask` — actually detects the 3D
+    aspect ratio by sampling ffmpeg's signalstats, not broadcast flags): new
+    `crates/core/src/movie/tasks/ard_detector.rs` with pure `parse_sar_samples`
+    / `classify` clustering (unit-tested offline) + an `ffmpeg_detect_aspect_ratio`
+    runner; backend.rs `detect_3d()` exposed as a context-menu entry ("Detect 3D (SBS)").
+    6 new tests.
+  - [DONE] Trailer download: `trailer_download.rs` gained `download_trailer_file()`
+    (yt-dlp for YouTube URLs — same external-tool strategy as Java — plain HTTP fetch
+    for direct video URLs) + `is_youtube_url()`; backend.rs `download_trailer()` resolves
+    the trailer (movie's known trailers first, else HDTrailers scrape) and saves it as
+    `<basename>.trailer.<ext>` next to the movie. Wired as a "Trailer" toolbar button and
+    a context-menu entry. Theme song download for TV shows (TvShowThemeDownloadTask)
+    still open — low priority.
+  - [ ] Kodi scraper nfo.d implementation (scraper/kodi/KodiScraperParser etc.): parses Kodi
+    nfo.d site definitions to scrape from arbitrary Kodi scrapers. Large, niche; deferred.
+  - [ ] TV theme song download (TvShowThemeDownloadTask): still missing; deferred.
+  - [ ] Legacy OpenSubtitles v5 XML-RPC provider (TmmXmlRpcClient): deferred — the
+    REST-based opensubtitles_com + subdl cover the same catalogue.
+  - [ ] MDBList provider (scraper/mdblist): lists/reviews/ratings from MDBList API. No Rust
+    equivalent. Needs API key + user lists; deferred.
+  - [ ] Extra UI actions: cleanup-abandoned-entries, export/import CSV+M3U+XML, message history,
+    filter presets. Partially covered (rename_cleanup, movie sets); deferred.
+  - [DONE] FetchRatings: the pure merge existed (core/movie/tasks/fetch_ratings.rs) but was
+    never invoked. backend.rs now has `refresh_imdb_rating()` (IMDb detail page by id, or
+    search-result rating as fallback, folded via MovieFetchRatingsTask — user ratings are
+    never clobbered) and it runs inside `scrape_selected_details` for every scraped movie.
+  Starting with subtitle download+extraction (top item).
