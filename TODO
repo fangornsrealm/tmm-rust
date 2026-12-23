@@ -74,4 +74,17 @@ Job 26. [DONE] Can we make a right-click menu with the most common operations fo
     Scrape details, Download missing, Lock/Unlock, Toggle watched, Remove.
   - Each runs the same backend action as the toolbar, so behaviour is consistent.
 
-Job 27 refactor huge source files into modules.
+Job 27. [PARTIAL] refactor huge source files into modules.
+  - Done: Job 20-22 added `crates/app/src/settings.rs` (persistence) and kept
+    the new logic in small, individually tested functions rather than growing
+    `backend.rs` further.
+  - Done: the silent-failure stubs are gone — `tmm_core::storage::Storage`,
+    `MovieDeleteTask` and `MovieScrapeTask` used to return `Ok(())` /
+    `Ok(movie.clone())` / `Ok(None)` while reporting success; each now does
+    real work behind a tested seam (`MovieMetadataProvider` trait, so core can
+    reach TMDB without a dependency cycle).
+  - Done: the subtitle providers (Subdl, OpenSubtitles x2) are wired to the UI,
+    so the API keys collected in Options finally do something.
+  - Still open: `crates/app/src/backend.rs` (5.7k lines) and `app.rs` (4.1k)
+    are the two remaining oversized files. Splitting them is mechanical but
+    touches every call site, so it is left for its own pass.
