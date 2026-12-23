@@ -2263,7 +2263,6 @@ fn dlg_export(ui: &mut egui::Ui, app: &mut App) {
         return;
     }
     let formats = ["CSV", "M3U", "JSON"];
-    let mut do_export = false;
     egui::Window::new("Export list")
         .min_size(egui::vec2(420.0, 0.0))
         .collapsible(false)
