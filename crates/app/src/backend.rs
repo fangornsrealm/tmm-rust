@@ -4346,6 +4346,9 @@ pub fn scrape_selected_details(app: &mut crate::app::App, tmdb_key: &str) -> Str
                         // refreshes provider ratings on scrape). Best-effort:
                         // a failed IMDb lookup never fails the scrape.
                         let updated = refresh_imdb_rating(&updated);
+                        // Job 28: fold in MDBList ratings when a key is set
+                        // (Java MdbListMetadataProvider also enriches on scrape).
+                        let updated = refresh_mdblist_ratings(&updated, app.opt_mdblist_key.trim());
                         if store.save_movie(&updated).is_ok() {
                             ok += 1;
                         } else {
@@ -4776,6 +4779,35 @@ pub fn detect_3d(app: &mut crate::app::App) -> String {
         "3D detect: {} file(s) sampled, {three_d} look 3D side-by-side, {failed} unreadable",
         checked + three_d
     )
+}
+
+/// Fold MDBList's rating sources into `movie` (Job 28, Java
+/// `MdbListMetadataProvider`). No-op when no key is configured or the movie
+/// has no TMDB/IMDb id to look up; best-effort like the IMDb refresh.
+pub fn refresh_mdblist_ratings(movie: &tmm_core::movie::Movie, api_key: &str) -> tmm_core::movie::Movie {
+    use tmm_core::movie::tasks::fetch_ratings::apply_ratings;
+    if api_key.trim().is_empty() {
+        return movie.clone();
+    }
+    // Prefer the TMDB id, fall back to IMDb.
+    let (provider, id): (&str, String) = match movie.ids.tmdb_id {
+        Some(tid) if tid > 0 => ("tmdb", tid.to_string()),
+        _ => match movie.ids.imdb_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(i) => ("imdb", i.to_string()),
+            None => return movie.clone(),
+        },
+    };
+    let scraper = tmm_scraper::mdblist::MdbListScraper::new(api_key);
+    let Ok(entity) = scraper.get_media_entity(provider, "movie", &id) else {
+        return movie.clone();
+    };
+    let incoming = tmm_scraper::mdblist::to_core_ratings(&entity);
+    if incoming.is_empty() {
+        return movie.clone();
+    }
+    let mut m = movie.clone();
+    apply_ratings(&mut m, &incoming);
+    m
 }
 
 /// "Download trailer" for the selected movie (Job 28, mirrors Java

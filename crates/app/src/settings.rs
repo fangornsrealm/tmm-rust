@@ -65,6 +65,7 @@ pub struct UserSettings {
     pub subdl_api_key: String,
     pub opensubtitles_api_key: String,
     pub opensubtitles_com_api_key: String,
+    pub mdblist_api_key: String,
 }
 
 impl Default for UserSettings {
@@ -93,6 +94,7 @@ impl Default for UserSettings {
             subdl_api_key: String::new(),
             opensubtitles_api_key: String::new(),
             opensubtitles_com_api_key: String::new(),
+            mdblist_api_key: String::new(),
         }
     }
 }

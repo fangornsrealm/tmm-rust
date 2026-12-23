@@ -252,6 +252,7 @@ pub struct App {
     pub opt_subdl_key: String,
     pub opt_opensubtitles_key: String,
     pub opt_opensubtitles_com_key: String,
+    pub opt_mdblist_key: String,
     pub opt_thesportsdb_key: String,
     pub opt_anidb_key: String,
     pub add_open: bool,
@@ -439,6 +440,7 @@ impl App {
             opt_subdl_key: String::new(),
             opt_opensubtitles_key: String::new(),
             opt_opensubtitles_com_key: String::new(),
+            opt_mdblist_key: String::new(),
             opt_thesportsdb_key: String::new(),
             opt_anidb_key: String::new(),
             add_open: false,
@@ -585,6 +587,7 @@ impl App {
         self.opt_subdl_key = s.subdl_api_key.clone();
         self.opt_opensubtitles_key = s.opensubtitles_api_key.clone();
         self.opt_opensubtitles_com_key = s.opensubtitles_com_api_key.clone();
+        self.opt_mdblist_key = s.mdblist_api_key.clone();
     }
 
     /// Collect the current Options-window state into a [`crate::settings::UserSettings`].
@@ -612,6 +615,7 @@ impl App {
         s.subdl_api_key = self.opt_subdl_key.trim().to_string();
         s.opensubtitles_api_key = self.opt_opensubtitles_key.trim().to_string();
         s.opensubtitles_com_api_key = self.opt_opensubtitles_com_key.trim().to_string();
+        s.mdblist_api_key = self.opt_mdblist_key.trim().to_string();
         s
     }
 
@@ -2178,6 +2182,11 @@ fn dlg_options(ui: &mut egui::Ui, app: &mut App) {
             ui.horizontal(|ui| {
                 ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("OSubs.com:").color(TEXT_DIM)));
                 ui.add(egui::TextEdit::singleline(&mut app.opt_opensubtitles_com_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("OpenSubtitles.com API key"));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("MDBList:").color(TEXT_DIM)));
+                ui.add(egui::TextEdit::singleline(&mut app.opt_mdblist_key).min_size(egui::vec2(300.0, 20.0)).password(true).hint_text("MDBList API key (optional)"));
             });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
