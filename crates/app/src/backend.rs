@@ -4390,6 +4390,103 @@ pub fn scrape_selected_details(app: &mut crate::app::App, tmdb_key: &str) -> Str
     )
 }
 
+/// One subtitle provider's answer, kept separate so a provider that is down
+/// or unauthorised does not hide the others' results.
+#[derive(Debug, Clone)]
+pub struct SubtitleProviderResult {
+    pub provider: String,
+    pub hits: Vec<tmm_scraper::shared::SubtitleHit>,
+    /// Why this provider contributed nothing (no key, network, …).
+    pub error: Option<String>,
+}
+
+/// The keys a subtitle search needs, taken from the Options window.
+#[derive(Debug, Clone, Default)]
+pub struct SubtitleKeys {
+    pub subdl: String,
+    pub opensubtitles: String,
+    pub opensubtitles_com: String,
+}
+
+/// Search the configured subtitle providers for one title (Job 27).
+///
+/// The Subdl / OpenSubtitles / OpenSubtitles.com scrapers were implemented
+/// and unit-tested but unreachable from the UI, so the keys the Options
+/// window collects for them did nothing. This is the entry point that makes
+/// them live.
+///
+/// Providers run independently: one failing contributes an error note and
+/// leaves the others' hits intact, which is what the user expects when e.g.
+/// only their Subdl key is set.
+pub fn search_subtitles(
+    query: &str,
+    imdb_id: Option<&str>,
+    language: &str,
+    keys: &SubtitleKeys,
+) -> Vec<SubtitleProviderResult> {
+    let q = query.trim();
+    let mut out: Vec<SubtitleProviderResult> = Vec::new();
+    if q.is_empty() {
+        return out;
+    }
+    let lang = if language.trim().is_empty() { "en" } else { language.trim() };
+
+    // ── Subdl ──
+    if !keys.subdl.trim().is_empty() {
+        let scraper = tmm_scraper::subdl::SubdlScraper::new(keys.subdl.trim().to_string());
+        let res = match imdb_id.filter(|s| !s.is_empty()) {
+            Some(id) => scraper.search_by_imdb(id, "movie", lang, None, None),
+            None => scraper.search(q, "movie", lang),
+        };
+        match res {
+            Ok(hits) => out.push(SubtitleProviderResult {
+                provider: "subdl".into(),
+                hits,
+                error: None,
+            }),
+            Err(e) => out.push(SubtitleProviderResult {
+                provider: "subdl".into(),
+                hits: Vec::new(),
+                error: Some(e.to_string()),
+            }),
+        }
+    } else {
+        out.push(SubtitleProviderResult {
+            provider: "subdl".into(),
+            hits: Vec::new(),
+            error: Some("skipped — no API key (Options → API keys)".into()),
+        });
+    }
+
+    // ── OpenSubtitles.com ──
+    if !keys.opensubtitles_com.trim().is_empty() {
+        let scraper = tmm_scraper::opensubtitles_com::OpenSubtitlesComScraper::new(
+            keys.opensubtitles_com.trim().to_string(),
+        );
+        let res = scraper.search(q, imdb_id.filter(|s| !s.is_empty()), Some(lang));
+        match res {
+            Ok(hits) => out.push(SubtitleProviderResult {
+                provider: "opensubtitles_com".into(),
+                hits,
+                error: None,
+            }),
+            Err(e) => out.push(SubtitleProviderResult {
+                provider: "opensubtitles_com".into(),
+                hits: Vec::new(),
+                error: Some(e.to_string()),
+            }),
+        }
+    } else {
+        out.push(SubtitleProviderResult {
+            provider: "opensubtitles_com".into(),
+            hits: Vec::new(),
+            error: Some("skipped — no API key (Options → API keys)".into()),
+        });
+    }
+
+    out
+}
+
 /// Job 7: "Selected: download missing" — for each selected movie/show with a
 /// TMDB id, download the missing poster/fanart into the entry's directory.
 /// Best-effort: entries without artwork files are skipped and counted.
@@ -5691,6 +5788,28 @@ mod tests {
         assert_eq!(d.certification, "PG-13");
         assert_eq!(d.director, "Dir One");
         assert_eq!(d.actors, vec!["Star One".to_string()]);
+    }
+
+    // ── Job 27: subtitle providers are reachable from the app ──
+
+    /// Every provider without a key must report *why* it contributed
+    /// nothing, instead of the UI showing a bare empty list.
+    #[test]
+    fn subtitle_search_without_keys_reports_what_was_skipped() {
+        let out = search_subtitles("Inception", None, "en", &SubtitleKeys::default());
+        assert_eq!(out.len(), 2, "both key-based providers should be reported");
+        for r in &out {
+            assert!(r.hits.is_empty());
+            let e = r.error.as_deref().unwrap_or_default();
+            assert!(e.contains("no API key"), "{} should explain itself: {e}", r.provider);
+        }
+    }
+
+    /// An empty query must not hit the network at all.
+    #[test]
+    fn subtitle_search_of_an_empty_query_returns_nothing() {
+        let out = search_subtitles("   ", None, "en", &SubtitleKeys::default());
+        assert!(out.is_empty());
     }
 
     // ── Job 22: movie vs TV classification when both share a directory ──

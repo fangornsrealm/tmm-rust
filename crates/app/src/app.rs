@@ -298,6 +298,20 @@ pub struct App {
     /// rename ("Preview rename" action) is scoped to exactly these.
     pub rename_preview_scope: Option<HashSet<u64>>,
 
+    // ── Subtitle search (Job 27) ─────────────────────────────────────
+    /// Open flag for the Subtitle search window.
+    pub subs_open: bool,
+    /// The query the subtitle search runs on (prefilled with the selection).
+    pub subs_query: String,
+    /// IMDb id of the selected entry, when it has one — providers that
+    /// support id lookup give far better results with it.
+    pub subs_imdb_id: String,
+    /// Per-provider results; a provider with an `error` contributed nothing.
+    pub subs_results: Vec<crate::backend::SubtitleProviderResult>,
+    /// Whether a search has been run at least once (so the dialog can show
+    /// "no results yet" vs "no results").
+    pub subs_searched: bool,
+
     // ── Edit cast dialog ──────────────────────────────────────────────
     /// Open flag for the Edit cast window (Edit → Edit cast).
     pub cast_open: bool,
@@ -437,6 +451,11 @@ impl App {
             rename_preview_hide_unchanged: false,
             rename_preview_details: Vec::new(),
             rename_preview_scope: None,
+            subs_open: false,
+            subs_query: String::new(),
+            subs_imdb_id: String::new(),
+            subs_results: Vec::new(),
+            subs_searched: false,
             cast_open: false,
             cast_entries: Vec::new(),
             cast_row_id: 0,
@@ -481,6 +500,58 @@ impl App {
             search_warnings: Vec::new(),
             search_confirmed: std::collections::HashMap::new(),
         }
+    }
+
+    /// Open the Subtitle search window for the current selection.
+    ///
+    /// The Subdl / OpenSubtitles providers are implemented in the scraper
+    /// crate but were unreachable from the UI, so the keys collected in
+    /// Options did nothing. This is the entry point that makes them live.
+    pub fn open_subtitle_search(&mut self) {
+        // Prefill with the selected entry's title, and carry its IMDb id so
+        // the providers can use id lookup instead of a fuzzy title match.
+        self.subs_query = self
+            .selected_row()
+            .map(|r| r.title.clone())
+            .unwrap_or_default();
+        self.subs_imdb_id = self
+            .selected_row()
+            .map(|r| imdb_id_from_external(&r.external_id))
+            .unwrap_or_default();
+        self.subs_results.clear();
+        self.subs_searched = false;
+        self.subs_open = true;
+        self.toolbar_open_menu = None;
+    }
+
+    /// Run the subtitle search against the configured providers.
+    pub fn run_subtitle_search(&mut self) {
+        let keys = crate::backend::SubtitleKeys {
+            subdl: self.opt_subdl_key.trim().to_string(),
+            opensubtitles: self.opt_opensubtitles_key.trim().to_string(),
+            opensubtitles_com: self.opt_opensubtitles_com_key.trim().to_string(),
+        };
+        let imdb = if self.subs_imdb_id.trim().is_empty() {
+            None
+        } else {
+            Some(self.subs_imdb_id.trim())
+        };
+        let lang = self.opt_language.trim();
+        self.subs_results = crate::backend::search_subtitles(&self.subs_query, imdb, lang, &keys);
+        self.subs_searched = true;
+        let total: usize = self.subs_results.iter().map(|r| r.hits.len()).sum();
+        let skipped = self
+            .subs_results
+            .iter()
+            .filter(|r| r.error.is_some())
+            .count();
+        self.status = if total == 0 {
+            format!(
+                "Subtitle search: no results ({skipped} provider(s) contributed nothing)"
+            )
+        } else {
+            format!("Subtitle search: {total} result(s)")
+        };
     }
 
     /// Seed the Options fields from the persisted settings (Job 20).
@@ -1922,6 +1993,23 @@ fn folder_list(
     to_remove
 }
 
+/// Pull the IMDb id out of a row's `external_id` display string.
+///
+/// `Row::external_id` is a human-readable summary built by the backend
+/// (e.g. `"TMDB 27205 · IMDB tt1375666"` or `"TVDB 81189 · TMDB 1396 ·
+/// IMDB tt0903747"`), not a single id, so the IMDb part has to be picked
+/// out of it. Returns an empty string when there is none — providers then
+/// fall back to a title search, which still works.
+fn imdb_id_from_external(external_id: &str) -> String {
+    external_id
+        .split(|c| c == '·' || c == '\n')
+        .filter_map(|part| part.trim().strip_prefix("IMDB "))
+        .next()
+        .map(|id| id.trim().to_string())
+        .filter(|id| id.starts_with("tt") && id.len() > 2)
+        .unwrap_or_default()
+}
+
 /// Trim every entry and drop the blanks/whitespace-only ones.
 ///
 /// Used when the Options window's folder lists are persisted: an empty
@@ -2512,6 +2600,113 @@ fn dlg_rename_preview(ui: &mut egui::Ui, app: &mut App) {
 /// Edit the cast / crew of the selected entry: a person list (name + role
 /// + person type) with "Add" and "Remove". "Save" replaces the entry's
 /// person vectors in storage; "Cancel" discards the working copy.
+/// The Subtitle search window (Job 27).
+///
+/// Lists what each configured provider returned. A provider that is
+/// unauthorised or unreachable is shown as skipped rather than silently
+/// absent, so the user can tell "no subtitles" from "no API key".
+fn dlg_subtitles(ui: &mut egui::Ui, app: &mut App) {
+    if !app.subs_open {
+        return;
+    }
+    let mut run = false;
+    let mut close = false;
+    egui::Window::new("Subtitle search")
+        .min_size(egui::vec2(460.0, 0.0))
+        .collapsible(false)
+        .resizable(true)
+        .default_pos(egui::pos2(260.0, 140.0))
+        .show(ctx_of(ui), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Title:").color(TEXT_DIM));
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.subs_query)
+                        .min_size(egui::vec2(240.0, 20.0))
+                        .hint_text("search for a title"),
+                );
+                if ui.button("Search").clicked() {
+                    run = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("IMDb id:").color(TEXT_DIM));
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.subs_imdb_id)
+                        .min_size(egui::vec2(120.0, 20.0))
+                        .hint_text("tt01375666 (optional — better results)"),
+                );
+                ui.separator();
+                let have_key = !app.opt_subdl_key.trim().is_empty()
+                    || !app.opt_opensubtitles_key.trim().is_empty()
+                    || !app.opt_opensubtitles_com_key.trim().is_empty();
+                if !have_key {
+                    ui.colored_label(
+                        TEXT_DIM,
+                        egui::RichText::new("no subtitle API key set — see Options").size(10.5),
+                    );
+                }
+            });
+            if run {
+                app.run_subtitle_search();
+            }
+
+            ui.add_space(6.0);
+            ui.add(egui::Separator::default().horizontal().spacing(4.0));
+            if !app.subs_searched {
+                ui.colored_label(TEXT_DIM, egui::RichText::new("Enter a title and press Search.").size(11.0));
+            } else if app.subs_results.is_empty() {
+                ui.colored_label(TEXT_DIM, egui::RichText::new("No provider was queried.").size(11.0));
+            } else {
+                for res in &app.subs_results {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(format!("{}:", res.provider)).strong().size(12.0));
+                        if let Some(e) = &res.error {
+                            ui.colored_label(
+                                Color32::from_rgb(200, 120, 120),
+                                egui::RichText::new(format!("skipped — {e}")).size(10.5),
+                            );
+                        } else {
+                            ui.label(egui::RichText::new(format!("{} result(s)", res.hits.len())).size(10.5));
+                        }
+                    });
+                    for hit in res.hits.iter().take(25) {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                            egui::RichText::new(hit.language.trim()).monospace().size(10.0),
+                        );
+                            let name = if hit.release_name.is_empty() {
+                                hit.title.as_str()
+                            } else {
+                                hit.release_name.as_str()
+                            };
+                            ui.label(egui::RichText::new(name).size(11.0));
+                            if hit.votes > 0 {
+                                ui.label(
+                                    egui::RichText::new(format!("{} votes", hit.votes))
+                                        .color(TEXT_DIM)
+                                        .size(10.0),
+                                );
+                            }
+                        });
+                    }
+                }
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Close")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+    if close {
+        app.subs_open = false;
+    }
+}
+
 fn dlg_cast(ui: &mut egui::Ui, app: &mut App) {
     if !app.cast_open {
         return;
@@ -3337,6 +3532,9 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
                 toolbar_mini(ui, app, "Watched (sel)", |app| {
                     app.status = crate::backend::toggle_watched(app);
                 });
+                toolbar_mini(ui, app, "Subtitles", |app| {
+                    app.open_subtitle_search();
+                });
                 ui.add(egui::Separator::default().vertical());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(egui::RichText::new("Filter:").color(TEXT_DIM).size(11.5)));
@@ -3435,6 +3633,7 @@ pub fn ui(ui: &mut egui::Ui, app: &mut App) {
     dlg_rename_preview(ui, app);
     dlg_cast(ui, app);
     dlg_files(ui, app);
+    dlg_subtitles(ui, app);
     context_menu(ui, app);
 }
 
@@ -3792,5 +3991,17 @@ mod sort_tests {
         assert_eq!(metadata_bits(&r), 1);
         r.year = Some(1999);
         assert_eq!(metadata_bits(&r), 2);
+    }
+    // ── Job 27: picking the IMDb id out of the display string ──
+
+    #[test]
+    fn imdb_id_is_extracted_from_the_external_id_string() {
+        // Movie rows: "TMDB 27205 · IMDB tt1375666"
+        assert_eq!(imdb_id_from_external("TMDB 27205 · IMDB tt1375666"), "tt1375666");
+        // TV rows: "TVDB 81189 · TMDB 1396 · IMDB tt0903747"
+        assert_eq!(imdb_id_from_external("TVDB 81189 · TMDB 1396 · IMDB tt0903747"), "tt0903747");
+        // No IMDb id at all — providers fall back to a title search.
+        assert_eq!(imdb_id_from_external("TMDB 27205 · IMDB -"), "");
+        assert_eq!(imdb_id_from_external(""), "");
     }
 }
