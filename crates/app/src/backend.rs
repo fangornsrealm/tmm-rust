@@ -4663,6 +4663,51 @@ pub fn refresh_imdb_rating(movie: &tmm_core::movie::Movie) -> tmm_core::movie::M
         .unwrap_or_else(|| movie.clone())
 }
 
+/// Download the theme song for the selected TV shows (Job 28, mirrors Java
+/// `TvShowThemeDownloadTask`): `http://tvthemes.plexapp.com/<tvdbId>.mp3`
+/// written as `theme.mp3` into each show folder.
+pub fn download_themes(app: &mut crate::app::App) -> String {
+    let mut targets: std::collections::HashSet<u64> = app.multi.clone();
+    if targets.is_empty() {
+        if !app.rows.iter().any(|r| r.id == app.selected) {
+            return "Theme download: nothing selected.".into();
+        }
+        targets.insert(app.selected);
+    }
+    let (_movies, shows, _sets, _files) = load_from_db(&app.storage_dir);
+    let selected_uuids: std::collections::HashSet<Uuid> = targets
+        .iter()
+        .filter_map(|rid| app.rows.iter().find(|r| r.id == *rid))
+        .filter(|r| r.category == crate::model::Category::TvShows)
+        .filter_map(|r| Uuid::parse_str(&r.uuid).ok())
+        .collect();
+
+    let mut ok = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    for s in shows.iter().filter(|s| selected_uuids.contains(&s.id)) {
+        let folder = s
+            .file_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+            .or_else(|| s.artwork_path.as_deref().map(|p| p.to_path_buf()));
+        match tmm_core::tvshow::theme_download::download_theme_live(
+            s.ids.tvdb_id,
+            folder.as_deref(),
+            false,
+        ) {
+            Ok(Some(_)) => ok += 1,
+            Ok(None) => skipped += 1, // theme.mp3 already present
+            Err(_) => failed += 1,    // no TVDB id, no theme on the server, network error
+        }
+    }
+    if ok + skipped + failed == 0 {
+        return "Theme download: no TV shows in the selection.".into();
+    }
+    format!("Theme download: {ok} downloaded, {skipped} already present, {failed} without theme")
+}
+
 /// Detect 3D / side-by-side aspect ratio for the selected movies' video
 /// files (Job 28, mirrors Java `MovieARDetectorTask`).
 ///

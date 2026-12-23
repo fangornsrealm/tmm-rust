@@ -3867,6 +3867,7 @@ fn context_menu(ui: &mut egui::Ui, app: &mut App) {
         Item("Scrape details", |app| crate::backend::scrape_search(app, "Selected: scrape details")),
         Item("Download missing", |app| crate::backend::scrape_search(app, "Selected: download missing")),
         Item("Download trailer", |app| app.status = crate::backend::download_trailer(app)),
+        Item("Download theme", |app| app.status = crate::backend::download_themes(app)),
         Item("Detect 3D (SBS)", |app| app.status = crate::backend::detect_3d(app)),
         Item("Lock", |app| app.status = crate::backend::lock_reset(app, "Lock selected")),
         Item("Unlock", |app| app.status = crate::backend::lock_reset(app, "Unlock selected")),

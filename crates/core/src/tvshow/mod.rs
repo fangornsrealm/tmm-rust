@@ -1,6 +1,7 @@
 //! TvShow entity module
 
 pub mod renamer;
+pub mod theme_download;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
