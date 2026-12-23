@@ -11,13 +11,45 @@ Job 19. [DONE] The Toolbar is wider than the default window size. Make the Toolb
   - Also wired the app to the pinned storytold egui fork (0.37) + craft-ui path
     deps so craft-libs components can be used going forward (see Job 25).
 
-Job 20 The Options window does not show the settings that are obviously still active. The movie and tvshow directories are filled with defaults, not with the used settings. The API keys are not stored or not displayed. I set OMDB key. It is not present. Allow adult metadata (TMDB) is not stored or ignored. The TMDB scraper does not find adult movie metadata.
+Job 20. [DONE] The Options window does not show the settings that are obviously still active. The movie and tvshow directories are filled with defaults, not with the used settings. The API keys are not stored or not displayed. I set OMDB key. It is not present. Allow adult metadata (TMDB) is not stored or ignored. The TMDB scraper does not find adult movie metadata.
+  - New `crates/app/src/settings.rs` is the Options window's backing store:
+    `<data_dir>/settings.json`, all fields round-trip; a corrupt file falls
+    back to defaults instead of blocking startup.
+  - Folders: the hard-coded `D:\Movies\...` / `D:\Series\...` placeholders in
+    `App::new` are gone — the fields are seeded from the file at startup, so
+    Options shows the folders the library actually uses.
+  - API keys: every key the dialog collects (TMDB, OMDb, Moviemeter, Trakt,
+    TVDB, SportsDB, AniDB, FanartTV, Subdl, OpenSubtitles x2) now persists.
+    OK saves; Cancel restores the last saved state, so nothing is lost.
+  - Legacy `config.json` (`movie_dir`/`tv_dir`/`tmdb_api_key`/`nfo_mode`) is
+    adopted on first run, so an existing install keeps its folders + key.
+  - Adult metadata: `opt_adult` was inert — the backend hard-coded `false`,
+    so TMDB got `include_adult=false` forever. It is threaded through the new
+    `SearchOpts` into every TMDB search path (incl. Universal and the
+    "New movies/seasons" actions), and the flag persists.
 
-Job 21 The options window has only a single folder for Movies. Make that a list and add a Add Movie folder button like for TvShows.
+Job 21. [DONE] The options window has only a single folder for Movies. Make that a list and add a Add Movie folder button like for TvShows.
+  - `App::opt_folder` is a `Vec<String>`; the Movies section uses the same
+    shared `folder_list` helper as TV shows (one row + `×` per folder,
+    "＋ Add movie folder"). Blank rows are dropped when saving.
+  - Backend readers updated (`configured_folders` / `first_folder`).
 
-Job 22 If movies and TvShows are stored in the same directory it is all inserted into Movies when searching for movies. See if you can make the parser distinguish between the two types and either parse into the appropriate bucket or at least ignore the type we are not searching for.
+Job 22. [DONE] If movies and TvShows are stored in the same directory it is all inserted into Movies when searching for movies. See if you can make the parser distinguish between the two types and either parse into the appropriate bucket or at least ignore the type we are not searching for.
+  - `looks_like_tv_episode()` classifies a video file with three signals,
+    authoritative first: an `<episodedetails>` NFO sibling, an `S01E02` /
+    `1x02` / `Season 1 Episode 2` marker in the file name (reusing the
+    previously orphaned `tmm_core::scan::parse_season_episode`), then a
+    season-shaped parent directory (`Season 01`, `s01`).
+  - `scan_movies` skips those instead of filing each episode as a one-off
+    "movie"; the startup status bar reports how many were skipped, so the
+    behaviour is visible rather than silent.
+  - Anything ambiguous stays a movie, so the filter can never hide a movie.
 
-Job 23 The search window does find results, but the list panel does not show anything but the header and a random field marked in blue. Adn the details panel shows an image that is much too small and the rest of the information unformatted in a single line of text besides it.
+Job 23. [DONE] The search window does find results, but the list panel does not show anything but the header and a random field marked in blue. Adn the details panel shows an image that is much too small and the rest of the information unformatted in a single line of text beside it.
+  - Verified as already done before this job: the results list is a 4-column
+    grid (title / year / ID / vote) with a painted selection, and the preview
+    shows a 120x180 poster beside a stacked, wrapped title/year/rating/
+    overview column (`app.rs`: `search_result_row`).
 
 Job 24. [PARTIAL] Can we make child windows (search, edit, ...) floating, independent of the main window in size and position? Currently they can only be displayed on the same space as the main window.
   - Done: every child window (Options, Add, Remove, Edit, Bulk, Rename preview,

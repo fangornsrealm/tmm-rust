@@ -3,6 +3,16 @@ name = "tmm-rust"
 version = "0.1.0"
 edition = "2024"
 
+# Integration tests need a library target to import from; it reuses the
+# binary's sources so there is exactly one copy of the code.
+[lib]
+name = "tmm_rust_lib"
+path = "src/main.rs"
+
+[[bin]]
+name = "tmm-rust"
+path = "src/main.rs"
+
 [dependencies]
 # egui family 0.37, patched to the storytold fork (workspace [patch.crates-io])
 # so the craft UI library (path deps below) links against the same egui.

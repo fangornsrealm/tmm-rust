@@ -80,6 +80,25 @@ fn library_paths(movies: &[Movie], shows: &[TvShow]) -> std::collections::HashSe
     paths
 }
 
+/// Turn the Options window's folder list into real paths, dropping the
+/// blanks an untouched `TextEdit` leaves behind (Job 20/21).
+///
+/// Order is preserved — several call sites treat the first entry as the
+/// rename root hint.
+pub(crate) fn configured_folders(list: &[String]) -> Vec<std::path::PathBuf> {
+    list.iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
+/// The first non-empty folder in `list`, or `None` when the list holds
+/// nothing but blanks. Used as a rename root hint.
+pub(crate) fn first_folder(list: &[String]) -> Option<std::path::PathBuf> {
+    configured_folders(list).into_iter().next()
+}
+
 /// What a refresh sync covers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DbSyncScope {
@@ -886,6 +905,101 @@ fn is_video_file(p: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a video file belongs to a TV show rather than to a movie
+/// (Job 22).
+///
+/// When the movie and TV-show libraries share one root, the old scan put
+/// *every* video file into Movies — episode files included, so an episode
+/// showed up as a movie titled e.g. `Show.Name.S01E02`. Three signals are
+/// checked, cheapest and most reliable first:
+///
+///   1. an `<file>.nfo` sibling that parses as an episode
+///      (`<episodedetails>`) rather than as a movie;
+///   2. a `S01E02` / `1x02` / `Season 1 Episode 2` marker in the file name
+///      (`tmm_core::scan::parse_season_episode`);
+///   3. the file living in a season-shaped directory (`Season 01`, `s01`,
+///      `01`) two levels below the scanned root.
+///
+/// A file that matches none of them is a movie, which is the common case:
+/// this must never *hide* a movie, so anything ambiguous stays a movie.
+fn looks_like_tv_episode(p: &std::path::Path) -> bool {
+    // 1. The NFO is authoritative when there is one: an episode NFO root
+    //    element is <episodedetails>, a movie NFO's is <movie>.
+    let nfo = p.with_extension("nfo");
+    if let Ok(xml) = std::fs::read_to_string(&nfo) {
+        if let Some(root) = nfo_root_element(&xml) {
+            let root = root.trim().to_ascii_lowercase();
+            if root == "episodedetails" {
+                return true;
+            }
+            if root == "movie" {
+                return false;
+            }
+        }
+    }
+    // 2. An explicit season/episode marker in the file name.
+    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+        if tmm_core::scan::parse_season_episode(stem).is_some() {
+            return true;
+        }
+    }
+    // 3. A season-shaped parent directory.
+    let parent_season = p
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        .map(|n| season_number_from_dir_name(n).is_some())
+        .unwrap_or(false);
+    parent_season
+}
+
+/// The name of the XML root element, or `None` when the document has none
+/// (empty, or not well-formed enough to find one).
+fn nfo_root_element(xml: &str) -> Option<String> {
+    let mut depth: usize = 0;
+    for tok in xml.split(['<', '>']) {
+        let t = tok.trim_start();
+        // Declarations, comments, CDATA and DOCTYPE all begin with `!` or `?`.
+        if t.is_empty() || t.starts_with('!') || t.starts_with('?') {
+            continue;
+        }
+        if t.starts_with('/') {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        let name: String = t
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-' || *c == ':' || *c == '.')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        // The first opening tag is the root element.
+        if depth == 0 {
+            return Some(name);
+        }
+        depth += 1;
+    }
+    None
+}
+
+/// `Some(n)` when a directory name is a season folder (`Season 01`,
+/// `season01`, `s01`, `S01`, `01`).
+fn season_number_from_dir_name(name: &str) -> Option<u32> {
+    let n = name.trim().to_ascii_lowercase();
+    if let Some(rest) = n.strip_prefix("season") {
+        return rest.trim().parse().ok();
+    }
+    if let Some(rest) = n.strip_prefix('s') {
+        return if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+            rest.parse().ok()
+        } else {
+            None
+        };
+    }
+    None
+}
+
 /// Read the size + mtime of a file (0s if it vanished).
 fn file_stats(p: &std::path::Path) -> (i64, i64) {
     match std::fs::metadata(p) {
@@ -1009,9 +1123,39 @@ fn record_actor_images(
 
 /// Scan movie library folders. Each video file becomes a `Movie`, enriched
 /// from its sibling `.nfo` (Kodi movie NFO) when present.
+///
+/// Job 22: when the TV shows live in the same tree as the movies, the
+/// episode files are skipped here (`looks_like_tv_episode`) instead of
+/// being filed as bogus one-off "movies". `scan_tv` is what picks those
+/// directories up; the count of skipped files is reported through the
+/// status bar by the caller so the behaviour is visible rather than silent.
 pub fn scan_movies(dirs: &[std::path::PathBuf]) -> (Vec<Movie>, HashMap<Uuid, CoreMediaFile>) {
+    let (movies, files, _) = scan_movies_classified(dirs);
+    movies_into_library(movies, files)
+}
+
+/// Like [`scan_movies`], but also reports how many video files were
+/// recognised as TV episodes and left out of the Movies bucket.
+pub fn scan_movies_with_tv_report(dirs: &[std::path::PathBuf]) -> (Vec<Movie>, HashMap<Uuid, CoreMediaFile>, usize) {
+    let (movies, files, skipped) = scan_movies_classified(dirs);
+    let (movies, files) = movies_into_library(movies, files);
+    (movies, files, skipped)
+}
+
+fn movies_into_library(
+    movies: Vec<Movie>,
+    mut files: HashMap<Uuid, CoreMediaFile>,
+) -> (Vec<Movie>, HashMap<Uuid, CoreMediaFile>) {
+    let mut movies = movies;
+    movies.sort_by(|a, b| a.title.cmp(&b.title));
+    (movies, std::mem::take(&mut files))
+}
+
+/// The shared body of the two `scan_movies` entry points.
+fn scan_movies_classified(dirs: &[std::path::PathBuf]) -> (Vec<Movie>, HashMap<Uuid, CoreMediaFile>, usize) {
     let mut movies: Vec<Movie> = Vec::new();
     let mut files: HashMap<Uuid, CoreMediaFile> = HashMap::new();
+    let mut skipped_episodes = 0usize;
 
     for dir in dirs {
         if !dir.exists() {
@@ -1032,6 +1176,11 @@ pub fn scan_movies(dirs: &[std::path::PathBuf]) -> (Vec<Movie>, HashMap<Uuid, Co
         }
 
         for v in videos {
+            // Job 22: an episode file in a shared tree is TV, not a movie.
+            if looks_like_tv_episode(&v) {
+                skipped_episodes += 1;
+                continue;
+            }
             // Full-fidelity NFO parse (all Java-parsed fields) → core Movie.
             let mut movie = tmm_parsers::movie::parse_nfo_file(&v.with_extension("nfo"))
                 .map(|nfo| nfo.to_core_movie())
@@ -1071,8 +1220,7 @@ pub fn scan_movies(dirs: &[std::path::PathBuf]) -> (Vec<Movie>, HashMap<Uuid, Co
         }
     }
 
-    movies.sort_by(|a, b| a.title.cmp(&b.title));
-    (movies, files)
+    (movies, files, skipped_episodes)
 }
 
 /// Scan TV-show library folders. Layout: `root/<Show>/{tvshow.nfo, Season NN/*.mkv}`.
@@ -2886,6 +3034,26 @@ pub fn run_tmdb_scraping(query: &str) -> String {
     }
 }
 
+/// Options that apply to a whole search request, independent of the
+/// provider chosen for it.
+///
+/// Kept as one struct so adding a new global option (the next candidate is
+/// the release-date/certification filter) does not mean threading another
+/// argument through every `*_search` helper.
+#[derive(Clone, Copy)]
+pub struct SearchOpts {
+    /// "Allow adult metadata" — forwarded to TMDB as `include_adult`.
+    /// The checkbox in the Options window used to be inert: the flag was
+    /// hard-coded `false` here, so `include_adult=false` was sent forever.
+    pub allow_adult: bool,
+}
+
+impl Default for SearchOpts {
+    fn default() -> Self {
+        Self { allow_adult: false }
+    }
+}
+
 /// Result of a search/identification query.
 pub struct SearchOutcome {
     pub hits: Vec<crate::model::SearchHit>,
@@ -2946,9 +3114,10 @@ pub fn run_search(
     query: &str,
     language: Option<&str>,
     keys: &ProviderKeys,
+    opts: &SearchOpts,
 ) -> SearchOutcome {
     match provider {
-        "tmdb" | "themoviedb.org" => tmdb_search(category, query, language, &keys.tmdb),
+        "tmdb" | "themoviedb.org" => tmdb_search(category, query, language, &keys.tmdb, opts.allow_adult),
         "imdb" => imdb_search(category, query),
         "ofdb" => ofdb_search(query),
         "omdb" => omdb_search(category, query, &keys.omdb),
@@ -2960,7 +3129,7 @@ pub fn run_search(
         "thesportsdb" => thesportsdb_search(query, &keys.thesportsdb),
         "fernsehserien" => fernsehserien_search(query),
         "anidb" => anidb_search(query, &keys.anidb),
-        "universal_movie" | "universal" => universal_search(category, query, language, keys),
+        "universal_movie" | "universal" => universal_search(category, query, language, keys, opts),
         _ => SearchOutcome::error(format!("Unknown provider: {provider}")),
     }
 }
@@ -2970,6 +3139,7 @@ fn tmdb_search(
     query: &str,
     language: Option<&str>,
     key: &str,
+    allow_adult: bool,
 ) -> SearchOutcome {
     use tmm_scraper::tmdb::TmdbScraper;
     let year: Option<i32> = None;
@@ -3016,15 +3186,16 @@ fn tmdb_search(
         SearchOutcome::error(search_error(e, key))
     };
     match category {
-        crate::model::Category::Movies => match scraper.search_movies_with_adult_language(query, year, false, language) {
+        crate::model::Category::Movies => match scraper.search_movies_with_adult_language(query, year, allow_adult, language) {
             Ok(results) => SearchOutcome::hits(results.into_iter().map(to_hit).collect()),
             Err(e) => fail(&e.to_string()),
         },
-        crate::model::Category::TvShows => match scraper.search_shows_with_adult_language(query, year, false, language) {
+        crate::model::Category::TvShows => match scraper.search_shows_with_adult_language(query, year, allow_adult, language) {
             Ok(results) => SearchOutcome::hits(results.into_iter().map(to_hit_show).collect()),
             Err(e) => fail(&e.to_string()),
         },
-        crate::model::Category::MovieSets => match scraper.search_movies_with_adult_language(query, year, false, language) {
+        // A set is scraped through its member movies, so the same flag applies.
+        crate::model::Category::MovieSets => match scraper.search_movies_with_adult_language(query, year, allow_adult, language) {
             Ok(results) => SearchOutcome::hits(results.into_iter().map(to_hit).collect()),
             Err(e) => fail(&e.to_string()),
         },
@@ -3355,6 +3526,7 @@ fn universal_search(
     query: &str,
     _language: Option<&str>,
     keys: &ProviderKeys,
+    opts: &SearchOpts,
 ) -> SearchOutcome {
     // Run all enabled providers in sequence and merge.
     let mut all: Vec<crate::model::SearchHit> = Vec::new();
@@ -3372,7 +3544,7 @@ fn universal_search(
         warnings.extend(outcome.warnings.iter().cloned());
     };
 
-    add(&tmdb_search(category, query, None, &keys.tmdb), &mut all, &mut errors, &mut warnings);
+    add(&tmdb_search(category, query, None, &keys.tmdb, opts.allow_adult), &mut all, &mut errors, &mut warnings);
     add(&imdb_search(category, query), &mut all, &mut errors, &mut warnings);
     add(&ofdb_search(query), &mut all, &mut errors, &mut warnings);
     add(&omdb_search(category, query, &keys.omdb), &mut all, &mut errors, &mut warnings);
@@ -4102,8 +4274,20 @@ pub fn scrape_search(app: &mut crate::app::App, what: &str) {
             let language = app.opt_language.trim();
             let language = if language.is_empty() { None } else { Some(language) };
             let outcome = match what {
-                "New movies" => tmdb_search(crate::model::Category::Movies, &query, language.as_deref(), &app.opt_tmdb_key),
-                "New seasons" | "New episodes" => tmdb_search(crate::model::Category::TvShows, &query, language.as_deref(), &app.opt_tmdb_key),
+                "New movies" => tmdb_search(
+                    crate::model::Category::Movies,
+                    &query,
+                    language.as_deref(),
+                    &app.opt_tmdb_key,
+                    app.opt_adult,
+                ),
+                "New seasons" | "New episodes" => tmdb_search(
+                    crate::model::Category::TvShows,
+                    &query,
+                    language.as_deref(),
+                    &app.opt_tmdb_key,
+                    app.opt_adult,
+                ),
                 _ => SearchOutcome::error(format!("Unknown action: {what}")),
             };
             app.status = match &outcome.error {
@@ -4304,13 +4488,7 @@ fn rebuild_rows(app: &mut crate::app::App) -> (usize, usize, usize) {
 pub fn refresh(app: &mut crate::app::App, what: &str) {
     match what {
         "Refresh movies" => {
-            let dirs: Vec<std::path::PathBuf> = app
-                .opt_folder
-                .split(',')
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(std::path::PathBuf::from)
-                .collect();
+            let dirs: Vec<std::path::PathBuf> = configured_folders(&app.opt_folder);
             if dirs.is_empty() {
                 app.status = "Refresh movies: no folder configured in Options → Movies".into();
                 return;
@@ -4333,13 +4511,7 @@ pub fn refresh(app: &mut crate::app::App, what: &str) {
             );
         }
         "Refresh TV shows" => {
-            let dirs: Vec<std::path::PathBuf> = app
-                .opt_tv_folders
-                .iter()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(std::path::PathBuf::from)
-                .collect();
+            let dirs = configured_folders(&app.opt_tv_folders);
             if dirs.is_empty() {
                 app.status = "Refresh TV shows: no folders configured in Options → TV shows".into();
                 return;
@@ -4954,11 +5126,7 @@ pub fn rename_preview(
             profile.cleanup_unwanted = true;
             profile.dry_run = true;
 
-            let root_hint = if app.opt_folder.trim().is_empty() {
-                None
-            } else {
-                Some(std::path::PathBuf::from(app.opt_folder.trim()))
-            };
+            let root_hint = first_folder(&app.opt_folder);
 
             let input = tmm_core::movie::renamer::MovieRenameInput {
                 movie,
@@ -5031,13 +5199,7 @@ pub fn rename_preview(
             profile.cleanup_unwanted = true;
             profile.dry_run = true;
 
-            let root = if app.opt_tv_folders.is_empty()
-                || app.opt_tv_folders.iter().all(|s| s.trim().is_empty())
-            {
-                app.storage_dir.clone()
-            } else {
-                std::path::PathBuf::from(app.opt_tv_folders[0].trim())
-            };
+            let root = first_folder(&app.opt_tv_folders).unwrap_or_else(|| app.storage_dir.clone());
 
             let input = tmm_core::tvshow::renamer::TvShowRenameInput {
                 show,
@@ -5173,11 +5335,7 @@ fn run_movie_renames(
     if preview {
         profile.dry_run = true;
     }
-    let root_hint: Option<std::path::PathBuf> = if app.opt_folder.trim().is_empty() {
-        None
-    } else {
-        Some(std::path::PathBuf::from(app.opt_folder.trim()))
-    };
+    let root_hint: Option<std::path::PathBuf> = first_folder(&app.opt_folder);
 
     let mut out = Vec::new();
     for (movie, files) in movies_to_rename.into_iter() {
@@ -5297,13 +5455,7 @@ fn run_tvshow_renames(
     if preview {
         profile.dry_run = true;
     }
-    let root: std::path::PathBuf = if app.opt_tv_folders.is_empty()
-        || app.opt_tv_folders.iter().all(|s| s.trim().is_empty())
-    {
-        app.storage_dir.clone()
-    } else {
-        std::path::PathBuf::from(app.opt_tv_folders[0].trim())
-    };
+    let root: std::path::PathBuf = first_folder(&app.opt_tv_folders).unwrap_or_else(|| app.storage_dir.clone());
 
     let mut out = Vec::new();
     for (show, files) in shows_to_rename.into_iter() {
@@ -5356,7 +5508,7 @@ mod tests {
     #[test]
     fn omdb_without_key_is_a_warning_not_an_error() {
         let keys = ProviderKeys::default();
-        let o = run_search(crate::model::Category::Movies, "omdb", "inception", None, &keys);
+        let o = run_search(crate::model::Category::Movies, "omdb", "inception", None, &keys, &SearchOpts::default());
         assert!(o.hits.is_empty());
         assert!(o.error.is_none(), "no-key providers must warn, not error: {:?}/{:?}", o.error, o.warnings);
         assert!(o.warnings.iter().any(|w| w.contains("OMDb")), "expected an OMDb warning, got {:?}", o.warnings);
@@ -5376,7 +5528,7 @@ mod tests {
     #[test]
     fn unknown_provider_is_an_error() {
         let keys = ProviderKeys::default();
-        let o = run_search(crate::model::Category::Movies, "bogus", "x", None, &keys);
+        let o = run_search(crate::model::Category::Movies, "bogus", "x", None, &keys, &SearchOpts::default());
         assert!(o.hits.is_empty());
         assert!(o.error.as_deref().is_some_and(|e| e.contains("Unknown provider")));
     }
@@ -5540,5 +5692,122 @@ mod tests {
         assert_eq!(d.director, "Dir One");
         assert_eq!(d.actors, vec!["Star One".to_string()]);
     }
-}
 
+    // ── Job 22: movie vs TV classification when both share a directory ──
+
+    /// A scratch tree for the scan tests, removed on drop.
+    struct Tree(std::path::PathBuf);
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("tmm-scan-test-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn write(&self, rel: &str, contents: &str) -> std::path::PathBuf {
+            let p = self.0.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, contents).unwrap();
+            p
+        }
+    }
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn nfo_root_element_reads_the_document_element() {
+        assert_eq!(nfo_root_element("<?xml version=\"1.0\"?>\n<movie>\n  <title>x</title>\n</movie>").as_deref(), Some("movie"));
+        assert_eq!(
+            nfo_root_element("<episodedetails><title>e</title></episodedetails>").as_deref(),
+            Some("episodedetails")
+        );
+        assert_eq!(nfo_root_element(""), None);
+        assert_eq!(nfo_root_element("<!-- only a comment -->"), None);
+    }
+
+    #[test]
+    fn season_dir_names_are_recognised() {
+        for name in ["Season 01", "season1", "S01", "s01"] {
+            assert!(season_number_from_dir_name(name).is_some(), "{name} should be a season dir");
+        }
+        for name in ["Behind the Scenes", "Specials", "Movies", ""] {
+            assert!(season_number_from_dir_name(name).is_none(), "{name} should not be a season dir");
+        }
+    }
+
+    /// An `S01E02` file name marks a TV episode even with no NFO at all.
+    #[test]
+    fn episode_in_filename_is_not_a_movie() {
+        let t = Tree::new("filename");
+        t.write("Show/S01E02.mkv", "not really a video");
+        let p = t.path().join("Show/S01E02.mkv");
+        assert!(looks_like_tv_episode(&p));
+        // A bare movie name stays a movie.
+        let m = t.write("Inception.2010.1080p.mkv", "x");
+        assert!(!looks_like_tv_episode(&m));
+    }
+
+    /// The NFO decides when there is one: an episode NFO beats a movie-looking
+    /// file name, and a movie NFO beats an episode-looking one.
+    #[test]
+    fn episode_nfo_wins_over_the_file_name() {
+        let t = Tree::new("nfowins");
+        // Named like a movie, but the NFO says episode.
+        let v = t.write("Show/Inception.mkv", "x");
+        std::fs::write(v.with_extension("nfo"), "<episodedetails><title>Inception</title></episodedetails>").unwrap();
+        assert!(looks_like_tv_episode(&v), "an episode NFO must classify the file as TV");
+
+        // Named like an episode, but the NFO says movie.
+        let v2 = t.write("Show/Show.S01E02.mkv", "x");
+        std::fs::write(v2.with_extension("nfo"), "<movie><title>Show</title></movie>").unwrap();
+        assert!(!looks_like_tv_episode(&v2), "a movie NFO must keep the file a movie");
+    }
+
+    /// Files in a `Season NN` directory are episodes.
+    #[test]
+    fn season_directory_makes_it_an_episode() {
+        let t = Tree::new("seasondir");
+        let p = t.write("Show/Season 01/episode.mkv", "x");
+        assert!(looks_like_tv_episode(&p));
+        let loose = t.write("Show/Movie.mkv", "x");
+        assert!(!looks_like_tv_episode(&loose));
+    }
+
+    /// The end-to-end behaviour Job 22 asks for: pointing the movie scan at a
+    /// tree that holds both kinds yields only the movies.
+    #[test]
+    fn movie_scan_skips_tv_episodes_in_a_shared_tree() {
+        let t = Tree::new("shared");
+        t.write("Movies/Inception.2010.mkv", "x");
+        t.write("Movies/Avatar.2009.mkv", "x");
+        t.write("Shows/Breaking Bad/Season 01/Breaking Bad.S01E01.mkv", "x");
+        t.write("Shows/Breaking Bad/Season 01/Breaking Bad.S01E02.mkv", "x");
+
+        let (movies, _files, skipped) = scan_movies_classified(&[t.path().to_path_buf()]);
+        let titles: Vec<&str> = movies.iter().map(|m| m.title.as_str()).collect();
+        assert!(
+            titles.iter().all(|title| !title.contains("S01E")),
+            "episodes leaked into the Movies bucket: {titles:?}"
+        );
+        assert_eq!(titles, vec!["Avatar.2009", "Inception.2010"], "only the two movies remain");
+        assert_eq!(skipped, 2, "both episode files should be reported as skipped");
+    }
+
+    /// A library of movies only must not lose anything to the new filter.
+    #[test]
+    fn movie_scan_keeps_every_movie_when_there_are_no_shows() {
+        let t = Tree::new("moviesonly");
+        t.write("Inception.2010.mkv", "x");
+        t.write("Avatar.2009.mkv", "x");
+        t.write("Heat.1995.mkv", "x");
+        let (movies, _files, skipped) = scan_movies_classified(&[t.path().to_path_buf()]);
+        assert_eq!(movies.len(), 3);
+        assert_eq!(skipped, 0, "the filter must not hide movies");
+    }
+}

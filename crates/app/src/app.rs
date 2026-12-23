@@ -1,4 +1,5 @@
-//! Look-and-feel clone of tinyMediaManager (visual only, no real backend).
+//! Main window: layout, dialogs and the widget wiring that dispatches the
+//! user's actions into [`crate::backend`].
 //!
 //! Layout (per the reference screenshots):
 //!   • Top toolbar: app logo on the left + icon-buttons (each with a small
@@ -15,47 +16,6 @@ use std::collections::HashSet;
 use egui::{Color32, CornerRadius};
 
 use crate::model::{Category, PanelTab, Row, SortField};
-
-/// All user-configurable settings (Options panel).  Persisted as
-/// `settings.json` inside the data directory, so state such as the
-/// "Allow adult metadata (TMDB)" checkbox, source, language and — most
-/// importantly — the list of movie / TV-show folders survives restarts.
-#[allow(dead_code)] // persistence model for settings.json; settings currently live on the `App` fields
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Options {
-    pub source: String,
-    pub language: String,
-    pub movie_folders: Vec<String>,
-    pub tv_folders: Vec<String>,
-    pub use_tmdb: bool,
-    pub use_tvdb: bool,
-    pub use_imdb: bool,
-    /// "Allow adult metadata (TMDB)"
-    pub allow_adult: bool,
-    pub dl_artwork: bool,
-    pub dl_subtitles: bool,
-    pub dl_trailers: bool,
-    pub tmdb_api_key: String,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            source: "tmdb".into(),
-            language: "EN".into(),
-            movie_folders: Vec::new(),
-            tv_folders: Vec::new(),
-            use_tmdb: true,
-            use_tvdb: false,
-            use_imdb: false,
-            allow_adult: false,
-            dl_artwork: true,
-            dl_subtitles: true,
-            dl_trailers: false,
-            tmdb_api_key: String::new(),
-        }
-    }
-}
 
 /// GPU-side icons we rasterise at startup from `assets/png/*.png`.
 /// Each is a `(name, width, height, texture_handle)` tuple; widgets
@@ -255,7 +215,9 @@ pub struct App {
     pub ctx_menu_at: Option<egui::Pos2>,
     pub opts_open: bool,
     pub opt_source: String,
-    pub opt_folder: String,
+    /// Job 21: movie library folders are a list, like the TV-show folders.
+    /// Persisted as `settings.json` (see [`crate::settings`]).
+    pub opt_folder: Vec<String>,
     pub opt_tv_folders: Vec<String>,
     pub opt_tvdb: bool,
     pub opt_imdb: bool,
@@ -426,12 +388,13 @@ impl App {
             toolbar_open_menu: None,
             ctx_menu_at: None,
             opts_open: false,
+            // Empty until `apply_settings` seeds them from settings.json
+            // (Job 20). They used to be hard-coded `D:\...` placeholders,
+            // which is why the Options window never showed the folders the
+            // library actually uses.
             opt_source: "tmdb".into(),
-            opt_folder: "D:\\Movies\\Library\\The".into(),
-            opt_tv_folders: vec![
-                "D:\\Series\\BBC".into(),
-                "D:\\Series\\HBO".into(),
-            ],
+            opt_folder: Vec::new(),
+            opt_tv_folders: Vec::new(),
             opt_tvdb: false,
             opt_imdb: false,
             opt_tmdb: true,
@@ -517,6 +480,97 @@ impl App {
             search_error: None,
             search_warnings: Vec::new(),
             search_confirmed: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Seed the Options fields from the persisted settings (Job 20).
+    ///
+    /// Called once at startup from `main`, so the Options window opens on
+    /// the folders and API keys that are actually in use rather than on
+    /// placeholder text.
+    pub fn apply_settings(&mut self, s: &crate::settings::UserSettings) {
+        self.opt_source = s.source.clone();
+        self.opt_language = s.language.clone();
+        self.opt_tmdb = s.use_tmdb;
+        self.opt_tvdb = s.use_tvdb;
+        self.opt_imdb = s.use_imdb;
+        self.opt_adult = s.allow_adult;
+        self.opt_artwork = s.dl_artwork;
+        self.opt_subtitles = s.dl_subtitles;
+        self.opt_trailers = s.dl_trailers;
+        self.opt_folder = s.movie_folders.clone();
+        self.opt_tv_folders = s.tv_folders.clone();
+        self.opt_tmdb_key = s.tmdb_api_key.clone();
+        self.opt_omdb_key = s.omdb_api_key.clone();
+        self.opt_moviemeter_key = s.moviemeter_api_key.clone();
+        self.opt_trakt_key = s.trakt_api_key.clone();
+        self.opt_tvdb_key = s.tvdb_api_key.clone();
+        self.opt_thesportsdb_key = s.thesportsdb_api_key.clone();
+        self.opt_anidb_key = s.anidb_api_key.clone();
+        self.opt_fanarttv_key = s.fanarttv_api_key.clone();
+        self.opt_subdl_key = s.subdl_api_key.clone();
+        self.opt_opensubtitles_key = s.opensubtitles_api_key.clone();
+        self.opt_opensubtitles_com_key = s.opensubtitles_com_api_key.clone();
+    }
+
+    /// Collect the current Options-window state into a [`crate::settings::UserSettings`].
+    pub fn current_settings(&self) -> crate::settings::UserSettings {
+        let mut s = crate::settings::UserSettings::default();
+        s.source = self.opt_source.trim().to_string();
+        s.language = self.opt_language.trim().to_string();
+        s.use_tmdb = self.opt_tmdb;
+        s.use_tvdb = self.opt_tvdb;
+        s.use_imdb = self.opt_imdb;
+        s.allow_adult = self.opt_adult;
+        s.dl_artwork = self.opt_artwork;
+        s.dl_subtitles = self.opt_subtitles;
+        s.dl_trailers = self.opt_trailers;
+        s.movie_folders = trimmed_nonempty(&self.opt_folder);
+        s.tv_folders = trimmed_nonempty(&self.opt_tv_folders);
+        s.tmdb_api_key = self.opt_tmdb_key.trim().to_string();
+        s.omdb_api_key = self.opt_omdb_key.trim().to_string();
+        s.moviemeter_api_key = self.opt_moviemeter_key.trim().to_string();
+        s.trakt_api_key = self.opt_trakt_key.trim().to_string();
+        s.tvdb_api_key = self.opt_tvdb_key.trim().to_string();
+        s.thesportsdb_api_key = self.opt_thesportsdb_key.trim().to_string();
+        s.anidb_api_key = self.opt_anidb_key.trim().to_string();
+        s.fanarttv_api_key = self.opt_fanarttv_key.trim().to_string();
+        s.subdl_api_key = self.opt_subdl_key.trim().to_string();
+        s.opensubtitles_api_key = self.opt_opensubtitles_key.trim().to_string();
+        s.opensubtitles_com_api_key = self.opt_opensubtitles_com_key.trim().to_string();
+        s
+    }
+
+    /// The directory the settings file lives in.
+    ///
+    /// Falls back to the process-wide default data dir when no storage dir
+    /// has been set (unit tests build an `App` without one).
+    fn settings_dir_for_ui(&self) -> std::path::PathBuf {
+        if self.storage_dir.as_os_str().is_empty() {
+            crate::default_data_dir()
+        } else {
+            self.storage_dir.clone()
+        }
+    }
+
+    /// Write the current Options state to `<storage_dir>/settings.json` and
+    /// report the outcome in the status bar. Returns `true` on success.
+    ///
+    /// The live `App` fields are already updated as the user types, so this
+    /// only has to persist; on failure the in-memory state is kept and the
+    /// user is told why nothing will survive the restart.
+    pub fn save_settings(&mut self) -> bool {
+        let dir = self.settings_dir_for_ui();
+        let settings = self.current_settings();
+        match crate::settings::save(&dir, &settings) {
+            Ok(()) => {
+                self.status = format!("Options saved to {}", dir.join("settings.json").display());
+                true
+            }
+            Err(e) => {
+                self.status = format!("Options NOT saved: {e}");
+                false
+            }
         }
     }
 
@@ -646,7 +700,8 @@ impl App {
             thesportsdb: self.opt_thesportsdb_key.trim().to_string(),
             anidb: self.opt_anidb_key.trim().to_string(),
         };
-        let outcome = crate::backend::run_search(category, &provider, q, lang, &keys);
+        let opts = crate::backend::SearchOpts { allow_adult: self.opt_adult };
+        let outcome = crate::backend::run_search(category, &provider, q, lang, &keys, &opts);
         self.search_hits = outcome.hits;
         self.search_error = outcome.error;
         self.search_warnings = outcome.warnings;
@@ -1833,6 +1888,49 @@ fn right_pane(ui: &mut egui::Ui, app: &mut App) {
 
 // ── dialogs ────────────────────────────────────────────────────────────
 
+/// Draw an editable list of folders (one `TextEdit` per folder with a `×`
+/// remove button) and return the index the user asked to remove, if any.
+///
+/// Shared by the movie and TV-show folder sections of the Options window so
+/// the two lists behave identically (Job 21).
+fn folder_list(
+    ui: &mut egui::Ui,
+    folders: &mut Vec<String>,
+    empty_hint: &str,
+) -> Option<usize> {
+    let mut to_remove: Option<usize> = None;
+    if folders.is_empty() {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("({empty_hint})")).color(TEXT_DIM).size(11.0),
+            ),
+        );
+        return None;
+    }
+    for (i, f) in folders.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                egui::vec2(80.0, 16.0),
+                egui::Label::new(egui::RichText::new("Folder:").color(TEXT_DIM)),
+            );
+            ui.add(egui::TextEdit::singleline(f).min_size(egui::vec2(300.0, 18.0)));
+            if ui.add(egui::Button::new("×").fill(Color32::TRANSPARENT)).clicked() {
+                to_remove = Some(i);
+            }
+        });
+    }
+    to_remove
+}
+
+/// Trim every entry and drop the blanks/whitespace-only ones.
+///
+/// Used when the Options window's folder lists are persisted: an empty
+/// `TextEdit` the user added and left blank must not end up as a bogus
+/// folder in `settings.json`.
+fn trimmed_nonempty(list: &[String]) -> Vec<String> {
+    list.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
 fn ctx_of(ui: &egui::Ui) -> &egui::Context {
     ui.ctx()
 }
@@ -1905,43 +2003,25 @@ fn dlg_options(ui: &mut egui::Ui, app: &mut App) {
             ui.checkbox(&mut app.opt_adult, "Allow adult metadata (TMDB)");
             ui.add_space(8.0);
 
-            // ── Movies directory ──
+            // ── Movie folders (Job 21: a list, like TV shows) ──
             ui.add(egui::Label::new(egui::RichText::new("Movies").strong().size(13.0)));
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("Folder:").color(TEXT_DIM)));
-                ui.add(egui::TextEdit::singleline(&mut app.opt_folder).min_size(egui::vec2(300.0, 20.0)));
-            });
+            if let Some(i) = folder_list(ui, &mut app.opt_folder, "no movie folders configured") {
+                app.opt_folder.remove(i);
+            }
+            if ui.add(egui::Button::new("＋ Add movie folder")).clicked() {
+                app.opt_folder.push(String::new());
+            }
             ui.add_space(8.0);
 
             // ── TV shows directories (multi, addable/removable) ──
             ui.add(egui::Label::new(egui::RichText::new("TV shows").strong().size(13.0)));
             ui.add_space(4.0);
-            let mut to_remove: Option<usize> = None;
-            if !app.opt_tv_folders.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.add_sized(egui::vec2(80.0, 16.0), egui::Label::new(egui::RichText::new("Folders:").color(TEXT_DIM)));
-                    for (i, f) in app.opt_tv_folders.iter_mut().enumerate() {
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(f).min_size(egui::vec2(260.0, 18.0)));
-                                if ui.add(egui::Button::new("×").fill(Color32::TRANSPARENT)).clicked() {
-                                    to_remove = Some(i);
-                                }
-                            });
-                            ui.add_space(2.0);
-                        });
-                    }
-                });
-                if let Some(i) = to_remove {
-                    app.opt_tv_folders.remove(i);
-                }
-                ui.add_space(4.0);
-            } else {
-                ui.add(egui::Label::new(egui::RichText::new("(no TV show folders configured)").color(TEXT_DIM).size(11.0)));
+            if let Some(i) = folder_list(ui, &mut app.opt_tv_folders, "no TV show folders configured") {
+                app.opt_tv_folders.remove(i);
             }
             if ui.add(egui::Button::new("＋ Add TV show folder")).clicked() {
-                app.opt_tv_folders.push("D:\\Series\\New".into());
+                app.opt_tv_folders.push(String::new());
             }
             ui.add_space(8.0);
 
@@ -2012,11 +2092,19 @@ fn dlg_options(ui: &mut egui::Ui, app: &mut App) {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new("Cancel")).clicked() {
+                        // Discard the edits: restore the persisted settings
+                        // over the live fields, so closing the dialog without
+                        // saving really has no effect.
                         app.opts_open = false;
+                        let saved = crate::settings::load(&app.settings_dir_for_ui());
+                        app.apply_settings(&saved);
+                        app.status = "Options unchanged.".into();
                     }
                     if ui.add(egui::Button::new("OK")).clicked() {
                         app.opts_open = false;
-                        app.status = "Options saved.".into();
+                        // Job 20: this is the write that used to be missing —
+                        // without it every setting was lost on restart.
+                        app.save_settings();
                     }
                 });
             });
