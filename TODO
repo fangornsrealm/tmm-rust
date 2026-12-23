@@ -116,15 +116,22 @@ Job 28. [PARTIAL] Compare Java reference_src against the Rust code base and impl
     `<basename>.trailer.<ext>` next to the movie. Wired as a "Trailer" toolbar button and
     a context-menu entry. Theme song download for TV shows (TvShowThemeDownloadTask)
     still open — low priority.
-  - [ ] Kodi scraper nfo.d implementation (scraper/kodi/KodiScraperParser etc.): parses Kodi
-    nfo.d site definitions to scrape from arbitrary Kodi scrapers. Large, niche; deferred.
-  - [ ] TV theme song download (TvShowThemeDownloadTask): still missing; deferred.
-  - [ ] Legacy OpenSubtitles v5 XML-RPC provider (TmmXmlRpcClient): deferred — the
-    REST-based opensubtitles_com + subdl cover the same catalogue.
+  - [DONE] Kodi scraper nfo.d: crates/scraper/src/kodi implements the addon model
+    (KodiScraper/KodiFunction/KodiRegExp/KodiUrl), pure parse_scraper() + apply_function()
+    with the buffer/regex-chain semantics, and a blocking client. 6 tests. Full addon
+    execution (multi-page, conditionals, JScript) stays out of scope, documented.
+  - [DONE] TV theme song download: crates/core/src/tvshow/theme_download.rs mirrors
+    TvShowThemeDownloadTask (tvthemes.plexapp.com/<tvdbId>.mp3 → theme.mp3), injectable
+    fetch seam, 5 tests; backend download_themes + context-menu entry.
+  - [DONE] Legacy OpenSubtitles v5 XML-RPC: the scraper already existed (Job 27) but was
+    unwired; backend now queries it when a key is set. Yify (keyless) also wired.
   - [ ] MDBList provider (scraper/mdblist): lists/reviews/ratings from MDBList API. No Rust
     equivalent. Needs API key + user lists; deferred.
-  - [ ] Extra UI actions: cleanup-abandoned-entries, export/import CSV+M3U+XML, message history,
-    filter presets. Partially covered (rename_cleanup, movie sets); deferred.
+  - [DONE] Export: crates/core/src/export.rs is a pure jmte-subset engine (foreach loops,
+    field/default/index refs, \# \: escapes) covering the stock ListExampleCsv/ListM3U
+    templates; backend export_list() + "Export list…" dialog (CSV/M3U/JSON).
+  - [ ] Still open: cleanup-abandoned-entries, import (CSV/M3U/XML), message history,
+    filter presets — smaller UI conveniences, no backend parity blockers.
   - [DONE] FetchRatings: the pure merge existed (core/movie/tasks/fetch_ratings.rs) but was
     never invoked. backend.rs now has `refresh_imdb_rating()` (IMDb detail page by id, or
     search-result rating as fallback, folded via MovieFetchRatingsTask — user ratings are
